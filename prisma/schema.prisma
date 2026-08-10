@@ -1,0 +1,225 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+
+
+// ==========================================
+// PRODUCT
+// ==========================================
+
+model Product {
+  id          Int      @id @default(autoincrement())
+  name        String
+  slug        String   @unique
+  description String?
+  brand       String?
+  flavor      String?
+  rating      Decimal? @db.Decimal(2, 1)
+  reviewCount Int      @default(0)
+  currency    String   @default("INR")
+  isActive    Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  packs      ProductPack[]
+  orderItems OrderItem[]
+
+  @@index([slug])
+  @@index([isActive])
+  @@map("products")
+}
+
+// ==========================================
+// PRODUCT PACK
+// ==========================================
+
+model ProductPack {
+  id            Int     @id @default(autoincrement())
+  productId     Int
+  name          String
+  weight        String
+  price         Decimal @db.Decimal(10, 2)
+  originalPrice Decimal @db.Decimal(10, 2)
+  badge         String?
+  isActive      Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  orderItems OrderItem[]
+
+  @@index([productId])
+  @@index([isActive])
+  @@map("product_packs")
+}
+
+// ==========================================
+// ADDRESS
+// ==========================================
+
+model Address {
+  id           String  @id @default(uuid())
+  fullName     String
+  phone        String
+  email        String
+  addressLine1 String
+  addressLine2 String?
+  city         String
+  state        String
+  pinCode      String
+  landmark     String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orders Order[]
+
+  @@index([email])
+  @@map("addresses")
+}
+
+// ==========================================
+// ORDER
+// ==========================================
+
+model Order {
+  id          String @id @default(uuid())
+  orderNumber String @unique
+  trackingId  String @unique
+
+  addressId String
+
+  subtotal   Decimal @db.Decimal(10, 2)
+  shipping   Decimal @db.Decimal(10, 2)
+  grandTotal Decimal @db.Decimal(10, 2)
+  currency   String  @default("INR")
+
+  status        OrderStatus   @default(ORDER_RECEIVED)
+  paymentStatus PaymentStatus @default(PENDING)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  address       Address              @relation(fields: [addressId], references: [id], onDelete: Restrict)
+  items         OrderItem[]
+  payment       Payment?
+  statusHistory OrderStatusHistory[]
+
+  @@index([orderNumber])
+  @@index([trackingId])
+  @@index([status])
+  @@index([paymentStatus])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+// ==========================================
+// ORDER ITEM
+// ==========================================
+
+model OrderItem {
+  id Int @id @default(autoincrement())
+
+  orderId   String
+  productId Int
+  packId    Int
+
+  // Snapshot fields
+  productName String
+  packName    String
+  weight      String
+
+  quantity  Int
+  unitPrice Decimal @db.Decimal(10, 2)
+  subtotal  Decimal @db.Decimal(10, 2)
+
+  order   Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  pack    ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([productId])
+  @@index([packId])
+  @@map("order_items")
+}
+
+// ==========================================
+// PAYMENT
+// ==========================================
+
+model Payment {
+  id String @id @default(uuid())
+
+  orderId String @unique
+
+  provider String @default("razorpay")
+
+  razorpayOrderId   String? @unique
+  razorpayPaymentId String? @unique
+  razorpaySignature String?
+
+  amount   Decimal       @db.Decimal(10, 2)
+  currency String        @default("INR")
+  status   PaymentStatus @default(PENDING)
+
+  paidAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@index([razorpayOrderId])
+  @@index([razorpayPaymentId])
+  @@map("payments")
+}
+
+// ==========================================
+// ORDER STATUS HISTORY
+// ==========================================
+
+model OrderStatusHistory {
+  id String @id @default(uuid())
+
+  orderId String
+  status  OrderStatus
+  note    String?
+
+  createdAt DateTime @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("order_status_history")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum OrderStatus {
+  ORDER_RECEIVED
+  PAYMENT_CONFIRMED
+  PACKED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  CREATED
+  PAID
+  FAILED
+  REFUNDED
+}

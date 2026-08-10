@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+.windsurf
+.claude
+.agents
+tsconfig.json
+/src/generated/prisma
