@@ -7,4 +7,7 @@ dist/
 .claude
 .agents
 tsconfig.json
+pnpm-lock.yaml
+.gitignore
+pnpm-workspace.yaml
 /src/generated/prisma
