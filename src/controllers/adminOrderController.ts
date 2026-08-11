@@ -1,7 +1,16 @@
 import type { Request, Response } from "express";
 
-import { findAdminOrders } from "../repositories/adminOrderRepository.js";
+import {
+  findAdminOrders,
+  findAdminOrderById,
+  InvalidOrderStatusTransitionError,
+  updateAdminOrderStatus,
+} from "../repositories/adminOrderRepository.js";
+
+import type { AdminOrderStatus } from "../types/order.js";
+
 import { AppError } from "../utils/AppError.js";
+import { string } from "zod";
 
 export const getAdminOrdersController = async (req: Request, res: Response) => {
   const query = req.query as {
@@ -35,4 +44,68 @@ export const getAdminOrdersController = async (req: Request, res: Response) => {
     success: true,
     data: result,
   });
+};
+
+export const getAdminOrderByIdController = async (
+  req: Request,
+  res: Response,
+) => {
+  const orderIdFromParams = req.params.orderId;
+  const orderId = Array.isArray(orderIdFromParams)
+    ? orderIdFromParams[0]
+    : orderIdFromParams;
+
+  if (!orderId) {
+    throw new AppError("Order ID is required.", 400);
+  }
+
+  const order = await findAdminOrderById(orderId);
+
+  if (!order) {
+    throw new AppError("Order not found.", 404);
+  }
+
+  return res.status(200).json({
+    success: true,
+    data: order,
+  });
+};
+
+export const updateAdminOrderStatusController = async (
+  req: Request,
+  res: Response,
+) => {
+  const orderIdFromParams = req.params.orderId;
+  const orderId = Array.isArray(orderIdFromParams)
+    ? orderIdFromParams[0]
+    : orderIdFromParams;
+
+  if (!orderId) {
+    throw new AppError("Order ID is required.", 400);
+  }
+
+  const status = req.body.status as AdminOrderStatus;
+
+  try {
+    const order = await updateAdminOrderStatus({
+      orderId,
+      status,
+    });
+
+    if (!order) {
+      throw new AppError("Order not found.", 404);
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Order status updated successfully.",
+      data: order,
+    });
+  } catch (error) {
+    if (error instanceof InvalidOrderStatusTransitionError) {
+      throw new AppError(error.message, 400);
+    }
+
+    throw error;
+  }
 };

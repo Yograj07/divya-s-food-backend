@@ -22,3 +22,21 @@ export const adminOrdersQuerySchema = z.object({
     .enum(["PENDING", "CREATED", "PAID", "FAILED", "REFUNDED"])
     .optional(),
 });
+
+export const adminOrderStatusSchema = z.object({
+  status: z.enum([
+    "PAYMENT_CONFIRMED",
+    "PACKED",
+    "OUT_FOR_DELIVERY",
+    "DELIVERED",
+  ]),
+});
+
+export const updateAdminOrderStatusSchema = z.object({
+  status: z.enum([
+    "PAYMENT_CONFIRMED",
+    "PACKED",
+    "OUT_FOR_DELIVERY",
+    "DELIVERED",
+  ]),
+});

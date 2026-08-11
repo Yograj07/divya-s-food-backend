@@ -112,6 +112,7 @@ model Order {
   items         OrderItem[]
   payment       Payment?
   statusHistory OrderStatusHistory[]
+  refunds       Refund[]
 
   @@index([orderNumber])
   @@index([trackingId])
@@ -174,12 +175,48 @@ model Payment {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
-  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  refunds Refund[]
 
   @@index([status])
   @@index([razorpayOrderId])
   @@index([razorpayPaymentId])
   @@map("payments")
+}
+
+// ==========================================
+// REFUND
+// ==========================================
+
+model Refund {
+  id String @id @default(uuid())
+
+  orderId   String
+  paymentId String
+
+  provider String @default("razorpay")
+
+  razorpayRefundId String?
+
+  amount   Decimal @db.Decimal(10, 2)
+  currency String  @default("INR")
+
+  status RefundStatus @default(PENDING)
+
+  reason String?
+
+  processedAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([paymentId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("refunds")
 }
 
 // ==========================================
@@ -214,6 +251,12 @@ enum OrderStatus {
   OUT_FOR_DELIVERY
   DELIVERED
   CANCELLED
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSED
+  FAILED
 }
 
 enum PaymentStatus {
