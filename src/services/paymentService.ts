@@ -15,6 +15,11 @@ import {
   markPaymentAsFailedFromWebhook,
 } from "../repositories/paymentRepository.js";
 
+import {
+  markRefundFailedByRazorpayId,
+  markRefundProcessedByRazorpayId,
+} from "../repositories/refundRepository.js";
+
 import { AppError } from "../utils/AppError.js";
 
 export const createRazorpayOrder = async (orderId: string) => {
@@ -121,6 +126,10 @@ export const processRazorpayWebhook = async (
   rawBody: Buffer,
   signature: string | undefined,
 ) => {
+  // ==========================================
+  // 1. VERIFY WEBHOOK SIGNATURE
+  // ==========================================
+
   if (!signature) {
     throw new AppError("Razorpay webhook signature is missing.", 400);
   }
@@ -141,6 +150,10 @@ export const processRazorpayWebhook = async (
     throw new AppError("Invalid Razorpay webhook signature.", 400);
   }
 
+  // ==========================================
+  // 2. PARSE WEBHOOK PAYLOAD
+  // ==========================================
+
   let payload: RazorpayWebhookPayload;
 
   try {
@@ -149,14 +162,86 @@ export const processRazorpayWebhook = async (
     throw new AppError("Invalid webhook payload.", 400);
   }
 
+  // ==========================================
+  // 3. REFUND WEBHOOKS
+  // ==========================================
+
+  if (
+    payload.event === "refund.created" ||
+    payload.event === "refund.processed" ||
+    payload.event === "refund.failed"
+  ) {
+    const refundEntity = payload.payload.refund?.entity;
+
+    const razorpayRefundId = refundEntity?.id;
+
+    if (!razorpayRefundId) {
+      throw new AppError("Webhook refund information is incomplete.", 400);
+    }
+
+    // ------------------------------------------
+    // refund.created
+    // ------------------------------------------
+
+    if (payload.event === "refund.created") {
+      return {
+        processed: true,
+        alreadyProcessed: false,
+      };
+    }
+
+    // ------------------------------------------
+    // refund.processed
+    // ------------------------------------------
+
+    if (payload.event === "refund.processed") {
+      const result = await markRefundProcessedByRazorpayId(razorpayRefundId);
+
+      if (!result) {
+        throw new AppError("Local refund record not found.", 404);
+      }
+
+      return {
+        processed: true,
+        alreadyProcessed: result.alreadyProcessed,
+      };
+    }
+
+    // ------------------------------------------
+    // refund.failed
+    // ------------------------------------------
+
+    if (payload.event === "refund.failed") {
+      const result = await markRefundFailedByRazorpayId(razorpayRefundId);
+
+      if (!result) {
+        throw new AppError("Local refund record not found.", 404);
+      }
+
+      return {
+        processed: true,
+        alreadyProcessed: false,
+      };
+    }
+  }
+
+  // ==========================================
+  // 4. PAYMENT WEBHOOKS
+  // ==========================================
+
   const paymentEntity = payload.payload.payment?.entity;
 
   const razorpayPaymentId = paymentEntity?.id;
+
   const razorpayOrderId = paymentEntity?.order_id;
 
   if (!razorpayPaymentId || !razorpayOrderId) {
     throw new AppError("Webhook payment information is incomplete.", 400);
   }
+
+  // ------------------------------------------
+  // payment.captured
+  // ------------------------------------------
 
   if (payload.event === "payment.captured") {
     const payment = await findPaymentByRazorpayOrderId(razorpayOrderId);
@@ -183,6 +268,10 @@ export const processRazorpayWebhook = async (
     };
   }
 
+  // ------------------------------------------
+  // payment.failed
+  // ------------------------------------------
+
   if (payload.event === "payment.failed") {
     const payment = await findPaymentByRazorpayOrderId(razorpayOrderId);
 
@@ -207,6 +296,10 @@ export const processRazorpayWebhook = async (
       alreadyProcessed: false,
     };
   }
+
+  // ==========================================
+  // 5. UNKNOWN / UNSUPPORTED EVENT
+  // ==========================================
 
   return {
     processed: false,

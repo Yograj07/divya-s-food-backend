@@ -11,5 +11,15 @@ export interface RazorpayWebhookPayload {
         status?: string;
       };
     };
+
+    refund?: {
+      entity?: {
+        id?: string;
+        payment_id?: string;
+        amount?: number;
+        currency?: string;
+        status?: string;
+      };
+    };
   };
 }

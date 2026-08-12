@@ -196,7 +196,7 @@ model Refund {
 
   provider String @default("razorpay")
 
-  razorpayRefundId String?
+  razorpayRefundId String? @unique
 
   amount   Decimal @db.Decimal(10, 2)
   currency String  @default("INR")
