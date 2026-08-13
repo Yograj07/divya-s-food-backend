@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 export const createOrderSchema = z.object({
+  // Optional existing order ID.
+  //
+  // The frontend sends this when the customer is retrying
+  // an abandoned payment.
+  orderId: z.string().uuid("Invalid order ID.").optional(),
+
   packId: z
     .number()
     .int("Pack ID must be an integer.")

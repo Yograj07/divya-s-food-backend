@@ -48,12 +48,17 @@ export const razorpayWebhookController = async (
   try {
     const signature = req.headers["x-razorpay-signature"];
 
+    const eventId = req.headers["x-razorpay-event-id"];
+
     const webhookSignature =
       typeof signature === "string" ? signature : undefined;
+
+    const razorpayEventId = typeof eventId === "string" ? eventId : undefined;
 
     const result = await processRazorpayWebhook(
       req.body as Buffer,
       webhookSignature,
+      razorpayEventId,
     );
 
     res.status(200).json({

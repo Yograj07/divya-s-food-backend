@@ -201,6 +201,19 @@ export class InvalidOrderStatusTransitionError extends Error {
   }
 }
 
+export class InvalidPaymentStatusTransitionError extends Error {
+  constructor(
+    public readonly paymentStatus: string,
+    public readonly nextStatus: AdminOrderStatus,
+  ) {
+    super(
+      `Cannot change order to ${nextStatus} because payment status is ${paymentStatus}.`,
+    );
+
+    this.name = "InvalidPaymentStatusTransitionError";
+  }
+}
+
 export const updateAdminOrderStatus = async ({
   orderId,
   status,
@@ -216,6 +229,7 @@ export const updateAdminOrderStatus = async ({
     select: {
       id: true,
       status: true,
+      paymentStatus: true,
     },
   });
 
@@ -225,9 +239,33 @@ export const updateAdminOrderStatus = async ({
 
   const currentStatus = order.status as AdminOrderStatus;
 
+  // ==========================================
+  // 1. VALIDATE ORDER STATUS TRANSITION
+  // ==========================================
+
   if (!isValidOrderStatusTransition(currentStatus, status)) {
     throw new InvalidOrderStatusTransitionError(currentStatus, status);
   }
+
+  // ==========================================
+  // 2. PAYMENT MUST BE CONFIRMED
+  // ==========================================
+  //
+  // Admin can only move a paid order through
+  // the fulfillment lifecycle.
+  //
+  // PAYMENT_CONFIRMED itself is NOT an admin
+  // transition. It is created by the payment
+  // verification/webhook flow.
+  //
+
+  if (order.paymentStatus !== "PAID") {
+    throw new InvalidPaymentStatusTransitionError(order.paymentStatus, status);
+  }
+
+  // ==========================================
+  // 3. UPDATE ORDER STATUS
+  // ==========================================
 
   return prisma.order.update({
     where: {
@@ -236,6 +274,13 @@ export const updateAdminOrderStatus = async ({
 
     data: {
       status,
+
+      statusHistory: {
+        create: {
+          status,
+          note: `Order status updated to ${status} by admin.`,
+        },
+      },
     },
 
     select: {

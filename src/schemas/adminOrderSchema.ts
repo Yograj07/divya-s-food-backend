@@ -23,20 +23,20 @@ export const adminOrdersQuerySchema = z.object({
     .optional(),
 });
 
+// ==========================================
+// ADMIN-CONTROLLED ORDER STATUS
+// ==========================================
+//
+// PAYMENT_CONFIRMED is intentionally excluded.
+//
+// Payment confirmation is controlled by the
+// Razorpay payment verification/webhook flow.
+//
+
 export const adminOrderStatusSchema = z.object({
-  status: z.enum([
-    "PAYMENT_CONFIRMED",
-    "PACKED",
-    "OUT_FOR_DELIVERY",
-    "DELIVERED",
-  ]),
+  status: z.enum(["PACKED", "OUT_FOR_DELIVERY", "DELIVERED"]),
 });
 
 export const updateAdminOrderStatusSchema = z.object({
-  status: z.enum([
-    "PAYMENT_CONFIRMED",
-    "PACKED",
-    "OUT_FOR_DELIVERY",
-    "DELIVERED",
-  ]),
+  status: z.enum(["PACKED", "OUT_FOR_DELIVERY", "DELIVERED"]),
 });

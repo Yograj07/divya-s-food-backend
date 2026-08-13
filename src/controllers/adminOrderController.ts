@@ -4,13 +4,13 @@ import {
   findAdminOrders,
   findAdminOrderById,
   InvalidOrderStatusTransitionError,
+  InvalidPaymentStatusTransitionError,
   updateAdminOrderStatus,
 } from "../repositories/adminOrderRepository.js";
 
 import type { AdminOrderStatus } from "../types/order.js";
 
 import { AppError } from "../utils/AppError.js";
-import { string } from "zod";
 
 export const getAdminOrdersController = async (req: Request, res: Response) => {
   const query = req.query as {
@@ -51,6 +51,7 @@ export const getAdminOrderByIdController = async (
   res: Response,
 ) => {
   const orderIdFromParams = req.params.orderId;
+
   const orderId = Array.isArray(orderIdFromParams)
     ? orderIdFromParams[0]
     : orderIdFromParams;
@@ -76,6 +77,7 @@ export const updateAdminOrderStatusController = async (
   res: Response,
 ) => {
   const orderIdFromParams = req.params.orderId;
+
   const orderId = Array.isArray(orderIdFromParams)
     ? orderIdFromParams[0]
     : orderIdFromParams;
@@ -103,6 +105,10 @@ export const updateAdminOrderStatusController = async (
     });
   } catch (error) {
     if (error instanceof InvalidOrderStatusTransitionError) {
+      throw new AppError(error.message, 400);
+    }
+
+    if (error instanceof InvalidPaymentStatusTransitionError) {
       throw new AppError(error.message, 400);
     }
 
