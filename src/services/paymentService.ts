@@ -40,6 +40,17 @@ export const createRazorpayOrder = async (orderId: string) => {
   }
 
   // ==========================================
+  // ORDER MUST STILL BE RECEIVED
+  // ==========================================
+
+  if (order.status !== "ORDER_RECEIVED") {
+    throw new AppError(
+      `Payment cannot be initiated for an order in ${order.status} status.`,
+      400,
+    );
+  }
+
+  // ==========================================
   // ORDER ALREADY PAID
   // ==========================================
 
@@ -61,13 +72,19 @@ export const createRazorpayOrder = async (orderId: string) => {
 
   if (order.payment) {
     // ------------------------------------------
-    // CASE 1:
-    // Customer closed Razorpay without paying.
+    // EXISTING CREATED PAYMENT
     //
-    // Reuse the existing Razorpay Order.
+    // Customer opened Razorpay and abandoned it.
+    //
+    // Reuse the same application Payment and
+    // the same Razorpay Order.
     // ------------------------------------------
 
     if (order.payment.status === "CREATED") {
+      if (!order.payment.razorpayOrderId) {
+        throw new AppError("Razorpay order ID is missing.", 500);
+      }
+
       return {
         paymentId: order.payment.id,
 
@@ -82,12 +99,10 @@ export const createRazorpayOrder = async (orderId: string) => {
     }
 
     // ------------------------------------------
-    // CASE 2:
-    // Previous payment attempt actually failed.
+    // PREVIOUS PAYMENT FAILED
     //
-    // Keep the same application Order and
-    // Payment record, but create a NEW
-    // Razorpay Order.
+    // Keep the same local Payment record.
+    // Create a NEW Razorpay Order.
     // ------------------------------------------
 
     if (order.payment.status === "FAILED") {
@@ -123,11 +138,11 @@ export const createRazorpayOrder = async (orderId: string) => {
     }
 
     // ------------------------------------------
-    // Other payment states
+    // OTHER PAYMENT STATES
     // ------------------------------------------
 
     throw new AppError(
-      `Payment cannot be retried from ${order.payment.status} status.`,
+      `Payment cannot be initiated from ${order.payment.status} status.`,
       400,
     );
   }
@@ -191,7 +206,7 @@ export const verifyRazorpayPayment = async (input: {
   }
 
   // ==========================================
-  // PAYMENT ID CONSISTENCY CHECK
+  // PAYMENT ID CONSISTENCY
   // ==========================================
 
   if (
@@ -365,9 +380,7 @@ export const processRazorpayWebhook = async (
 
       return {
         processed: true,
-
         alreadyProcessed: result.alreadyProcessed,
-
         duplicateEvent: false,
       };
     }
@@ -391,9 +404,7 @@ export const processRazorpayWebhook = async (
 
       return {
         processed: true,
-
         alreadyProcessed: result.alreadyProcessed ?? false,
-
         duplicateEvent: false,
       };
     }
@@ -421,8 +432,28 @@ export const processRazorpayWebhook = async (
     const payment = await findPaymentByRazorpayOrderId(razorpayOrderId);
 
     if (!payment) {
-      throw new AppError("Local payment record not found.", 404);
+      // This can happen when the webhook belongs
+      // to an obsolete Razorpay Order from an
+      // earlier failed attempt.
+
+      await recordWebhookEvent({
+        provider: "razorpay",
+        eventId,
+        event: payload.event,
+      });
+
+      return {
+        processed: true,
+        alreadyProcessed: false,
+        duplicateEvent: false,
+        ignored: true,
+        reason: "Payment belongs to an unknown or obsolete Razorpay order.",
+      };
     }
+
+    // ------------------------------------------
+    // Already processed
+    // ------------------------------------------
 
     if (payment.status === "PAID") {
       await recordWebhookEvent({
@@ -436,6 +467,34 @@ export const processRazorpayWebhook = async (
         alreadyProcessed: true,
         duplicateEvent: false,
       };
+    }
+
+    // ------------------------------------------
+    // Verify webhook amount
+    // ------------------------------------------
+
+    if (
+      paymentEntity?.amount !== undefined &&
+      paymentEntity.amount !== Math.round(Number(payment.amount) * 100)
+    ) {
+      throw new AppError(
+        "Webhook payment amount does not match local payment.",
+        400,
+      );
+    }
+
+    // ------------------------------------------
+    // Verify webhook currency
+    // ------------------------------------------
+
+    if (
+      paymentEntity?.currency &&
+      paymentEntity.currency !== payment.currency
+    ) {
+      throw new AppError(
+        "Webhook payment currency does not match local payment.",
+        400,
+      );
     }
 
     await markPaymentAsPaidFromWebhook({
@@ -469,13 +528,7 @@ export const processRazorpayWebhook = async (
     const payment = await findPaymentByRazorpayOrderId(razorpayOrderId);
 
     // ------------------------------------------
-    // IMPORTANT:
-    //
-    // The payment may belong to an old Razorpay
-    // Order from a previous failed attempt.
-    //
-    // If our database now points to a newer
-    // Razorpay Order, ignore this stale event.
+    // Unknown / obsolete Razorpay Order
     // ------------------------------------------
 
     if (!payment) {
@@ -514,7 +567,7 @@ export const processRazorpayWebhook = async (
     }
 
     // ------------------------------------------
-    // Mark current payment attempt as failed
+    // Mark current attempt as failed
     // ------------------------------------------
 
     await markPaymentAsFailedFromWebhook({

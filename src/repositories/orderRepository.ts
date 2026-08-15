@@ -18,20 +18,35 @@ export const findActivePackById = async (packId: number) => {
 };
 
 // ==========================================
-// FIND ORDER FOR PAYMENT RETRY
+// FIND ACTIVE PRODUCT PACKS
 // ==========================================
 //
-// Used when the customer closes Razorpay and
-// tries the payment again.
+// Used for multi-item cart checkout.
 //
-// We only return orders that are still:
+// Only active packs are returned.
+// Product information is included because
+// OrderItem stores a snapshot of product data.
 //
-// ORDER_RECEIVED
-// paymentStatus = PENDING
-//
-// The Payment record may be CREATED because the
-// Razorpay order has already been created.
-//
+
+export const findActivePacksByIds = async (packIds: number[]) => {
+  return prisma.productPack.findMany({
+    where: {
+      id: {
+        in: packIds,
+      },
+
+      isActive: true,
+    },
+
+    include: {
+      product: true,
+    },
+  });
+};
+
+// ==========================================
+// FIND ORDER FOR PAYMENT RETRY
+// ==========================================
 
 export const findOrderForPaymentRetry = async (orderId: string) => {
   return prisma.order.findUnique({
@@ -79,20 +94,31 @@ export const createOrder = async (data: {
   grandTotal: number;
   currency: string;
 
-  packId: number;
-  productId: number;
+  items: Array<{
+    productId: number;
+    packId: number;
 
-  productName: string;
-  packName: string;
-  weight: string;
+    productName: string;
+    packName: string;
+    weight: string;
 
-  quantity: number;
-  unitPrice: number;
+    quantity: number;
+    unitPrice: number;
+    subtotal: number;
+  }>;
 }) => {
   return prisma.$transaction(async (tx) => {
+    // ========================================
+    // ADDRESS
+    // ========================================
+
     const address = await tx.address.create({
       data: data.address,
     });
+
+    // ========================================
+    // ORDER
+    // ========================================
 
     const order = await tx.order.create({
       data: {
@@ -104,22 +130,32 @@ export const createOrder = async (data: {
         subtotal: data.subtotal,
         shipping: data.shipping,
         grandTotal: data.grandTotal,
+
         currency: data.currency,
 
+        // ======================================
+        // MULTIPLE ORDER ITEMS
+        // ======================================
+
         items: {
-          create: {
-            productId: data.productId,
-            packId: data.packId,
+          create: data.items.map((item) => ({
+            productId: item.productId,
+            packId: item.packId,
 
-            productName: data.productName,
-            packName: data.packName,
-            weight: data.weight,
+            productName: item.productName,
+            packName: item.packName,
+            weight: item.weight,
 
-            quantity: data.quantity,
-            unitPrice: data.unitPrice,
-            subtotal: data.subtotal,
-          },
+            quantity: item.quantity,
+
+            unitPrice: item.unitPrice,
+            subtotal: item.subtotal,
+          })),
         },
+
+        // ======================================
+        // INITIAL STATUS
+        // ======================================
 
         statusHistory: {
           create: {

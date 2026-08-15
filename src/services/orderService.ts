@@ -4,15 +4,14 @@ import type { CreateOrderInput } from "../schemas/orderSchema.js";
 
 import {
   createOrder,
-  findActivePackById,
+  findActivePacksByIds,
   findOrderConfirmationById,
   findOrderForPaymentRetry,
 } from "../repositories/orderRepository.js";
 
-import { AppError } from "../utils/AppError.js";
+import { calculateOrderTotals } from "../utils/orderPricing.js";
 
-const SHIPPING_CHARGE = 50;
-const FREE_SHIPPING_THRESHOLD = 999;
+import { AppError } from "../utils/AppError.js";
 
 // ==========================================
 // ORDER NUMBER
@@ -41,40 +40,79 @@ const normalizeOptionalString = (value?: string | null) => {
 };
 
 // ==========================================
+// NORMALIZE ORDER ITEMS
+// ==========================================
+//
+// Sort by packId so that:
+//
+// [pack 1, pack 4]
+//
+// and:
+//
+// [pack 4, pack 1]
+//
+// are considered the same cart.
+//
+
+const normalizeOrderItems = (
+  items: Array<{
+    packId: number;
+    quantity: number;
+  }>,
+) => {
+  return [...items].sort((a, b) => a.packId - b.packId);
+};
+
+// ==========================================
 // CHECK WHETHER EXISTING ORDER MATCHES
 // ==========================================
 
 const isSameCheckout = (input: {
   order: NonNullable<Awaited<ReturnType<typeof findOrderForPaymentRetry>>>;
 
-  packId: number;
-  quantity: number;
+  items: CreateOrderInput["items"];
 
   address: CreateOrderInput["address"];
 }) => {
-  const { order, packId, quantity, address } = input;
+  const { order, items, address } = input;
 
-  const item = order.items[0];
+  // ========================================
+  // ITEMS
+  // ========================================
 
-  if (!item) {
+  const existingItems = normalizeOrderItems(
+    order.items.map((item) => ({
+      packId: item.packId,
+      quantity: item.quantity,
+    })),
+  );
+
+  const incomingItems = normalizeOrderItems(
+    items.map((item) => ({
+      packId: item.packId,
+      quantity: item.quantity,
+    })),
+  );
+
+  if (existingItems.length !== incomingItems.length) {
     return false;
   }
 
-  // ------------------------------------------
-  // Product / pack / quantity
-  // ------------------------------------------
+  for (let index = 0; index < existingItems.length; index += 1) {
+    const existingItem = existingItems[index];
+    const incomingItem = incomingItems[index];
 
-  if (item.packId !== packId) {
-    return false;
+    if (
+      existingItem.packId !== incomingItem.packId ||
+      existingItem.quantity !== incomingItem.quantity
+    ) {
+      return false;
+    }
   }
 
-  if (item.quantity !== quantity) {
-    return false;
-  }
-
-  // ------------------------------------------
-  // Address
-  // ------------------------------------------
+  // ========================================
+  // ADDRESS
+  // ========================================
 
   const existingAddress = order.address;
 
@@ -133,16 +171,8 @@ export const createNewOrder = async (input: CreateOrderInput) => {
     }
 
     // ------------------------------------------
-    // Payment retry must be pending/created
+    // Payment must be retryable
     // ------------------------------------------
-    //
-    // We intentionally support the abandoned
-    // checkout case first.
-    //
-    // If Razorpay has already marked a payment
-    // as FAILED, we will handle that as a separate
-    // retry case after this flow is verified.
-    //
 
     if (
       existingOrder.payment &&
@@ -158,8 +188,7 @@ export const createNewOrder = async (input: CreateOrderInput) => {
 
     const matches = isSameCheckout({
       order: existingOrder,
-      packId: input.packId,
-      quantity: input.quantity,
+      items: input.items,
       address: input.address,
     });
 
@@ -178,22 +207,69 @@ export const createNewOrder = async (input: CreateOrderInput) => {
   }
 
   // ==========================================
-  // 2. CREATE NEW ORDER
+  // 2. LOAD ALL ACTIVE PACKS
   // ==========================================
 
-  const pack = await findActivePackById(input.packId);
+  const requestedPackIds = input.items.map((item) => item.packId);
 
-  if (!pack) {
-    throw new AppError("Selected product pack is not available.", 400);
+  const packs = await findActivePacksByIds(requestedPackIds);
+
+  // ==========================================
+  // 3. VERIFY ALL PACKS EXIST
+  // ==========================================
+
+  if (packs.length !== requestedPackIds.length) {
+    throw new AppError(
+      "One or more selected product packs are not available.",
+      400,
+    );
   }
 
-  const unitPrice = Number(pack.price);
+  // ==========================================
+  // 4. BUILD ORDER ITEMS
+  // ==========================================
 
-  const subtotal = unitPrice * input.quantity;
+  const orderItems = input.items.map((inputItem) => {
+    const pack = packs.find((item) => item.id === inputItem.packId);
 
-  const shipping = subtotal >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_CHARGE;
+    if (!pack) {
+      throw new AppError("Selected product pack is not available.", 400);
+    }
 
-  const grandTotal = subtotal + shipping;
+    const unitPrice = Number(pack.price);
+
+    const itemSubtotal = unitPrice * inputItem.quantity;
+
+    return {
+      productId: pack.product.id,
+      packId: pack.id,
+
+      productName: pack.product.name,
+      packName: pack.name,
+      weight: pack.weight,
+
+      quantity: inputItem.quantity,
+
+      unitPrice,
+
+      subtotal: itemSubtotal,
+    };
+  });
+
+  // ==========================================
+  // 5. CALCULATE ORDER TOTALS
+  // ==========================================
+
+  const totals = calculateOrderTotals(
+    orderItems.map((item) => ({
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+    })),
+  );
+
+  // ==========================================
+  // 6. CREATE ORDER
+  // ==========================================
 
   const order = await createOrder({
     orderNumber: generateOrderNumber(),
@@ -202,21 +278,13 @@ export const createNewOrder = async (input: CreateOrderInput) => {
 
     address: input.address,
 
-    subtotal,
-    shipping,
-    grandTotal,
+    subtotal: totals.subtotal,
+    shipping: totals.shipping,
+    grandTotal: totals.grandTotal,
 
     currency: "INR",
 
-    packId: pack.id,
-    productId: pack.product.id,
-
-    productName: pack.product.name,
-    packName: pack.name,
-    weight: pack.weight,
-
-    quantity: input.quantity,
-    unitPrice,
+    items: orderItems,
   });
 
   return order;
@@ -239,16 +307,21 @@ export const getOrderConfirmation = async (orderId: string) => {
 
   return {
     id: order.id,
+
     orderNumber: order.orderNumber,
+
     trackingId: order.trackingId,
 
     subtotal: Number(order.subtotal),
+
     shipping: Number(order.shipping),
+
     grandTotal: Number(order.grandTotal),
 
     currency: order.currency,
 
     status: order.status,
+
     paymentStatus: order.paymentStatus,
 
     createdAt: order.createdAt,
@@ -259,10 +332,13 @@ export const getOrderConfirmation = async (orderId: string) => {
       id: item.id,
 
       productId: item.productId,
+
       packId: item.packId,
 
       productName: item.productName,
+
       packName: item.packName,
+
       weight: item.weight,
 
       quantity: item.quantity,

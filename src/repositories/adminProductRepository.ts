@@ -1,0 +1,150 @@
+import { prisma } from "../config/database.js";
+
+// ==========================================
+// PRODUCT LIST
+// ==========================================
+
+export const findAllProductsForAdmin = async () => {
+  return prisma.product.findMany({
+    include: {
+      packs: {
+        orderBy: {
+          id: "asc",
+        },
+      },
+    },
+
+    orderBy: {
+      id: "asc",
+    },
+  });
+};
+
+// ==========================================
+// SINGLE PRODUCT
+// ==========================================
+
+export const findProductByIdForAdmin = async (productId: number) => {
+  return prisma.product.findUnique({
+    where: {
+      id: productId,
+    },
+
+    include: {
+      packs: {
+        orderBy: {
+          id: "asc",
+        },
+      },
+    },
+  });
+};
+
+// ==========================================
+// PRODUCT UPDATE
+// ==========================================
+
+export const updateProduct = async (
+  productId: number,
+  data: {
+    name?: string;
+    slug?: string;
+    description?: string | null;
+    brand?: string | null;
+    flavor?: string | null;
+    isActive?: boolean;
+  },
+) => {
+  return prisma.product.update({
+    where: {
+      id: productId,
+    },
+
+    data,
+
+    include: {
+      packs: {
+        orderBy: {
+          id: "asc",
+        },
+      },
+    },
+  });
+};
+
+// ==========================================
+// CREATE PACK
+// ==========================================
+
+export const createProductPack = async (
+  productId: number,
+  data: {
+    name: string;
+    weight: string;
+    price: number;
+    originalPrice: number;
+    badge?: string | null;
+    isActive?: boolean;
+  },
+) => {
+  return prisma.productPack.create({
+    data: {
+      productId,
+      name: data.name,
+      weight: data.weight,
+      price: data.price,
+      originalPrice: data.originalPrice,
+      badge: data.badge ?? null,
+      isActive: data.isActive ?? true,
+    },
+  });
+};
+
+// ==========================================
+// FIND PACK
+// ==========================================
+
+export const findProductPack = async (productId: number, packId: number) => {
+  return prisma.productPack.findFirst({
+    where: {
+      id: packId,
+      productId,
+    },
+  });
+};
+
+// ==========================================
+// UPDATE PACK
+// ==========================================
+
+export const updateProductPack = async (
+  packId: number,
+  data: {
+    name?: string;
+    weight?: string;
+    price?: number;
+    originalPrice?: number;
+    badge?: string | null;
+    isActive?: boolean;
+  },
+) => {
+  return prisma.productPack.update({
+    where: {
+      id: packId,
+    },
+
+    data,
+  });
+};
+
+// ==========================================
+// DELETE PACK
+// ==========================================
+
+export const deleteProductPack = async (packId: number) => {
+  return prisma.productPack.delete({
+    where: {
+      id: packId,
+    },
+  });
+};
