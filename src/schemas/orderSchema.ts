@@ -114,4 +114,36 @@ export const createOrderSchema = z
     }
   });
 
+// ==========================================
+// TRACK ORDER
+// ==========================================
+
+export const trackOrderSchema = z
+  .object({
+    trackingId: z.string().trim().min(1, "Tracking ID is required.").optional(),
+
+    phone: z
+      .string()
+      .trim()
+      .regex(/^[6-9]\d{9}$/, "Enter a valid 10-digit Indian mobile number.")
+      .optional(),
+
+    email: z.string().trim().email("Enter a valid email address.").optional(),
+  })
+  .superRefine((value, ctx) => {
+    const providedFields = [value.trackingId, value.phone, value.email].filter(
+      Boolean,
+    );
+
+    if (providedFields.length !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [],
+        message: "Provide exactly one tracking method.",
+      });
+    }
+  });
+
+export type TrackOrderInput = z.infer<typeof trackOrderSchema>;
+
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;

@@ -278,7 +278,7 @@ export const updateAdminOrderStatus = async ({
       statusHistory: {
         create: {
           status,
-          note: `Order status updated to ${status} by admin.`,
+          note: `Order status updated to ${status}.`,
         },
       },
     },

@@ -40,23 +40,35 @@ model Product {
 // ==========================================
 
 model ProductPack {
-  id            Int     @id @default(autoincrement())
-  productId     Int
-  name          String
-  weight        String
+  id        Int @id @default(autoincrement())
+  productId Int
+
+  name   String
+  weight String
+
   price         Decimal @db.Decimal(10, 2)
   originalPrice Decimal @db.Decimal(10, 2)
   badge         String?
-  isActive      Boolean @default(true)
+
+  // ==========================================
+  // INVENTORY
+  // ==========================================
+
+  stockQuantity     Int @default(0)
+  lowStockThreshold Int @default(5)
+
+  isActive Boolean @default(true)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  product    Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
   orderItems OrderItem[]
 
   @@index([productId])
   @@index([isActive])
+  @@index([stockQuantity])
   @@map("product_packs")
 }
 

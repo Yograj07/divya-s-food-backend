@@ -1,4 +1,5 @@
 import {
+  createProduct,
   createProductPack,
   deleteProductPack,
   findAllProductsForAdmin,
@@ -59,7 +60,6 @@ export const editProduct = async (
 
   return updateProduct(productId, data);
 };
-
 // ==========================================
 // CREATE PACK
 // ==========================================
@@ -72,6 +72,10 @@ export const addProductPack = async (
     price: number;
     originalPrice: number;
     badge?: string | null;
+
+    stockQuantity?: number;
+    lowStockThreshold?: number;
+
     isActive?: boolean;
   },
 ) => {
@@ -81,17 +85,46 @@ export const addProductPack = async (
     throw new AppError("Product not found.", 404);
   }
 
-  return prisma.productPack.create({
-    data: {
-      productId,
-      name: data.name,
-      weight: data.weight,
-      price: data.price,
-      originalPrice: data.originalPrice,
-      badge: data.badge ?? null,
-      isActive: data.isActive ?? true,
+  return createProductPack(productId, {
+    name: data.name,
+    weight: data.weight,
+    price: data.price,
+    originalPrice: data.originalPrice,
+    badge: data.badge ?? null,
+
+    stockQuantity: data.stockQuantity ?? 0,
+    lowStockThreshold: data.lowStockThreshold ?? 5,
+
+    isActive: data.isActive ?? true,
+  });
+};
+
+// ==========================================
+// CREATE PRODUCT
+// ==========================================
+
+export const addProduct = async (data: {
+  name: string;
+  slug: string;
+  description?: string | null;
+  brand?: string | null;
+  flavor?: string | null;
+  isActive?: boolean;
+}) => {
+  const existingProduct = await prisma.product.findUnique({
+    where: {
+      slug: data.slug,
+    },
+    select: {
+      id: true,
     },
   });
+
+  if (existingProduct) {
+    throw new AppError("A product with this slug already exists.", 409);
+  }
+
+  return createProduct(data);
 };
 
 // ==========================================
@@ -107,6 +140,10 @@ export const editProductPack = async (
     price?: number;
     originalPrice?: number;
     badge?: string | null;
+
+    stockQuantity?: number;
+    lowStockThreshold?: number;
+
     isActive?: boolean;
   },
 ) => {
@@ -127,7 +164,18 @@ export const editProductPack = async (
     );
   }
 
-  return updateProductPack(packId, data);
+  return updateProductPack(packId, {
+    name: data.name,
+    weight: data.weight,
+    price: data.price,
+    originalPrice: data.originalPrice,
+    badge: data.badge,
+
+    stockQuantity: data.stockQuantity,
+    lowStockThreshold: data.lowStockThreshold,
+
+    isActive: data.isActive,
+  });
 };
 
 // ==========================================

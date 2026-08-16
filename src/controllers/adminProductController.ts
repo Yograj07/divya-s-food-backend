@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 
 import {
+  addProduct,
   addProductPack,
   editProduct,
   editProductPack,
@@ -8,10 +9,6 @@ import {
   getAdminProducts,
   removeProductPack,
 } from "../services/adminProductService.js";
-
-// ==========================================
-// GET PRODUCTS
-// ==========================================
 
 export const getAdminProductsController = async (
   _req: Request,
@@ -45,6 +42,27 @@ export const getAdminProductController = async (
     const product = await getAdminProductById(productId);
 
     res.status(200).json({
+      success: true,
+      data: product,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ==========================================
+// CREATE PRODUCT
+// ==========================================
+
+export const createAdminProductController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const product = await addProduct(req.body);
+
+    res.status(201).json({
       success: true,
       data: product,
     });

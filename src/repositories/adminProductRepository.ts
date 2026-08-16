@@ -64,6 +64,8 @@ export const updateProduct = async (
     description?: string | null;
     brand?: string | null;
     flavor?: string | null;
+    rating?: number | null;
+    reviewCount?: number;
     isActive?: boolean;
   },
 ) => {
@@ -89,7 +91,6 @@ export const updateProduct = async (
     },
   });
 };
-
 // ==========================================
 // CREATE PACK
 // ==========================================
@@ -102,17 +103,26 @@ export const createProductPack = async (
     price: number;
     originalPrice: number;
     badge?: string | null;
+
+    stockQuantity?: number;
+    lowStockThreshold?: number;
+
     isActive?: boolean;
   },
 ) => {
   return prisma.productPack.create({
     data: {
       productId,
+
       name: data.name,
       weight: data.weight,
       price: data.price,
       originalPrice: data.originalPrice,
       badge: data.badge ?? null,
+
+      stockQuantity: data.stockQuantity ?? 0,
+      lowStockThreshold: data.lowStockThreshold ?? 5,
+
       isActive: data.isActive ?? true,
     },
   });
@@ -143,6 +153,10 @@ export const updateProductPack = async (
     price?: number;
     originalPrice?: number;
     badge?: string | null;
+
+    stockQuantity?: number;
+    lowStockThreshold?: number;
+
     isActive?: boolean;
   },
 ) => {
@@ -163,6 +177,44 @@ export const deleteProductPack = async (packId: number) => {
   return prisma.productPack.delete({
     where: {
       id: packId,
+    },
+  });
+};
+
+// ==========================================
+// CREATE PRODUCT
+// ==========================================
+
+export const createProduct = async (data: {
+  name: string;
+  slug: string;
+  description?: string | null;
+  brand?: string | null;
+  flavor?: string | null;
+  isActive?: boolean;
+}) => {
+  return prisma.product.create({
+    data: {
+      name: data.name,
+      slug: data.slug,
+      description: data.description ?? null,
+      brand: data.brand ?? null,
+      flavor: data.flavor ?? null,
+      isActive: data.isActive ?? true,
+    },
+
+    include: {
+      packs: {
+        orderBy: {
+          id: "asc",
+        },
+      },
+
+      images: {
+        orderBy: {
+          sortOrder: "asc",
+        },
+      },
     },
   });
 };

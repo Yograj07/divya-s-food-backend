@@ -3,6 +3,7 @@ import { Router } from "express";
 import { getAdminDashboardController } from "../controllers/adminDashboardController.js";
 
 import {
+  createAdminProductController,
   createAdminProductPackController,
   deleteAdminProductPackController,
   getAdminProductController,
@@ -16,6 +17,7 @@ import { validateBody } from "../middleware/validate.js";
 
 import {
   createProductPackSchema,
+  createProductSchema,
   updateProductPackSchema,
   updateProductSchema,
 } from "../validators/adminProductSchemas.js";
@@ -48,6 +50,13 @@ router.get("/dashboard", requireAdmin, getAdminDashboardController);
 // ==========================================
 
 router.get("/products", requireAdmin, getAdminProductsController);
+
+router.post(
+  "/products",
+  requireAdmin,
+  validateBody(createProductSchema),
+  createAdminProductController,
+);
 
 router.get("/products/:productId", requireAdmin, getAdminProductController);
 

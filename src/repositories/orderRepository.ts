@@ -192,3 +192,55 @@ export const findOrderConfirmationById = async (orderId: string) => {
     },
   });
 };
+
+// ==========================================
+// FIND ORDERS FOR TRACKING
+// ==========================================
+
+export const findOrdersForTracking = async (input: {
+  trackingId?: string;
+  phone?: string;
+  email?: string;
+}) => {
+  let where;
+
+  if (input.trackingId) {
+    where = {
+      trackingId: input.trackingId,
+    };
+  } else if (input.phone) {
+    where = {
+      address: {
+        phone: input.phone,
+      },
+    };
+  } else if (input.email) {
+    where = {
+      address: {
+        email: input.email,
+      },
+    };
+  } else {
+    return [];
+  }
+
+  return prisma.order.findMany({
+    where,
+
+    include: {
+      address: true,
+
+      items: true,
+
+      statusHistory: {
+        orderBy: {
+          createdAt: "asc",
+        },
+      },
+    },
+
+    orderBy: {
+      createdAt: "desc",
+    },
+  });
+};

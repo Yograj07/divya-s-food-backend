@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 
-import type { CreateOrderInput } from "../schemas/orderSchema.js";
+import type { CreateOrderInput, TrackOrderInput } from "../schemas/orderSchema.js";
 
 import {
   createOrder,
   findActivePacksByIds,
   findOrderConfirmationById,
   findOrderForPaymentRetry,
+  findOrdersForTracking,
+  findActivePackById,
 } from "../repositories/orderRepository.js";
 
 import { calculateOrderTotals } from "../utils/orderPricing.js";
@@ -348,4 +350,121 @@ export const getOrderConfirmation = async (orderId: string) => {
       subtotal: Number(item.subtotal),
     })),
   };
+};
+// ==========================================
+// ORDER TRACKING
+// ==========================================
+
+export const trackOrder = async (
+  input: TrackOrderInput,
+) => {
+  const orders =
+    await findOrdersForTracking(input);
+
+  if (orders.length === 0) {
+    throw new AppError(
+      "No order found with the provided details.",
+      404,
+    );
+  }
+
+  return orders.map((order) => ({
+    id: order.id,
+
+    orderNumber:
+      order.orderNumber,
+
+    trackingId:
+      order.trackingId,
+
+    status:
+      order.status,
+
+    createdAt:
+      order.createdAt,
+
+    updatedAt:
+      order.updatedAt,
+
+    subtotal:
+      Number(order.subtotal),
+
+    shipping:
+      Number(order.shipping),
+
+    grandTotal:
+      Number(order.grandTotal),
+
+    currency:
+      order.currency,
+
+    address: {
+      fullName:
+        order.address.fullName,
+
+      addressLine1:
+        order.address.addressLine1,
+
+      addressLine2:
+        order.address.addressLine2,
+
+      city:
+        order.address.city,
+
+      state:
+        order.address.state,
+
+      pinCode:
+        order.address.pinCode,
+
+      landmark:
+        order.address.landmark,
+    },
+
+    items: order.items.map(
+      (item) => ({
+        id: item.id,
+
+        productId:
+          item.productId,
+
+        packId:
+          item.packId,
+
+        productName:
+          item.productName,
+
+        packName:
+          item.packName,
+
+        weight:
+          item.weight,
+
+        quantity:
+          item.quantity,
+
+        unitPrice:
+          Number(item.unitPrice),
+
+        subtotal:
+          Number(item.subtotal),
+      }),
+    ),
+
+    statusHistory:
+      order.statusHistory.map(
+        (history) => ({
+          id: history.id,
+
+          status:
+            history.status,
+
+          note:
+            history.note,
+
+          createdAt:
+            history.createdAt,
+        }),
+      ),
+  }));
 };
