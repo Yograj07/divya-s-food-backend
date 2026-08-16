@@ -5,16 +5,25 @@ export const findAllActiveProducts = async () => {
     where: {
       isActive: true,
     },
+
     include: {
       packs: {
         where: {
           isActive: true,
         },
+
         orderBy: {
           id: "asc",
         },
       },
+
+      images: {
+        orderBy: {
+          sortOrder: "asc",
+        },
+      },
     },
+
     orderBy: {
       id: "asc",
     },
@@ -32,10 +41,21 @@ export const findActiveProductBySlug = async (slug: string) => {
         where: {
           isActive: true,
         },
+
         orderBy: {
           id: "asc",
         },
       },
+
+      images: {
+        orderBy: {
+          sortOrder: "asc",
+        },
+      },
+    },
+
+    orderBy: {
+      id: "asc",
     },
   });
 };

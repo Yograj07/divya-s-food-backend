@@ -20,6 +20,21 @@ import {
   updateProductSchema,
 } from "../validators/adminProductSchemas.js";
 
+import {
+  confirmProductImageUploadController,
+  createProductImageUploadController,
+  deleteProductImageController,
+  reorderProductImagesController,
+  updateProductImageController,
+} from "../controllers/adminProductImageController.js";
+
+import {
+  confirmProductImageUploadSchema,
+  createProductImageUploadSchema,
+  reorderProductImagesSchema,
+  updateProductImageSchema,
+} from "../validators/adminProductImageSchemas.js";
+
 const router = Router();
 
 // ==========================================
@@ -65,6 +80,44 @@ router.delete(
   "/products/:productId/packs/:packId",
   requireAdmin,
   deleteAdminProductPackController,
+);
+
+// ==========================================
+// PRODUCT IMAGES
+// ==========================================
+
+router.post(
+  "/products/:productId/images/upload",
+  requireAdmin,
+  validateBody(createProductImageUploadSchema),
+  createProductImageUploadController,
+);
+
+router.post(
+  "/products/:productId/images/confirm",
+  requireAdmin,
+  validateBody(confirmProductImageUploadSchema),
+  confirmProductImageUploadController,
+);
+
+router.delete(
+  "/products/:productId/images/:imageId",
+  requireAdmin,
+  deleteProductImageController,
+);
+
+router.patch(
+  "/products/:productId/images/:imageId",
+  requireAdmin,
+  validateBody(updateProductImageSchema),
+  updateProductImageController,
+);
+
+router.patch(
+  "/products/:productId/images/reorder",
+  requireAdmin,
+  validateBody(reorderProductImagesSchema),
+  reorderProductImagesController,
 );
 
 export default router;

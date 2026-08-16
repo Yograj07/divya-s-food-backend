@@ -19,13 +19,25 @@ export const env = {
 
   databaseUrl: requiredEnv("DATABASE_URL"),
 
+  supabaseUrl: requiredEnv("SUPABASE_URL"),
+
+  supabaseServiceRoleKey: requiredEnv("SUPABASE_SERVICE_ROLE_KEY"),
+
+  supabaseProductImagesBucket:
+    process.env.SUPABASE_PRODUCT_IMAGES_BUCKET ?? "product-images",
+
   razorpayKeyId: process.env.RAZORPAY_KEY_ID ?? "",
+
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET ?? "",
+
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET ?? "",
 
   smtpHost: process.env.SMTP_HOST ?? "",
+
   smtpPort: Number(process.env.SMTP_PORT ?? 587),
+
   smtpUser: process.env.SMTP_USER ?? "",
+
   smtpPassword: process.env.SMTP_PASSWORD ?? "",
 
   adminEmail: process.env.ADMIN_EMAIL ?? "",

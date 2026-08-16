@@ -7,8 +7,6 @@ datasource db {
   provider = "postgresql"
 }
 
-
-
 // ==========================================
 // PRODUCT
 // ==========================================
@@ -29,6 +27,7 @@ model Product {
   updatedAt DateTime @updatedAt
 
   packs      ProductPack[]
+  images     ProductImage[]
   orderItems OrderItem[]
 
   @@index([slug])
@@ -59,6 +58,31 @@ model ProductPack {
   @@index([productId])
   @@index([isActive])
   @@map("product_packs")
+}
+
+// ==========================================
+// PRODUCT IMAGE
+// ==========================================
+
+model ProductImage {
+  id        Int @id @default(autoincrement())
+  productId Int
+
+  url         String
+  storagePath String
+
+  alt       String?
+  sortOrder Int     @default(0)
+  isPrimary Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@index([productId, sortOrder])
+  @@map("product_images")
 }
 
 // ==========================================
@@ -206,8 +230,8 @@ model Refund {
   reason String?
 
   processedAt DateTime?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
   payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
@@ -235,7 +259,6 @@ model WebhookEvent {
   @@index([processedAt])
   @@map("webhook_events")
 }
-
 
 // ==========================================
 // ORDER STATUS HISTORY

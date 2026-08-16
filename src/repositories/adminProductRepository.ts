@@ -12,6 +12,12 @@ export const findAllProductsForAdmin = async () => {
           id: "asc",
         },
       },
+
+      images: {
+        orderBy: {
+          sortOrder: "asc",
+        },
+      },
     },
 
     orderBy: {
@@ -34,6 +40,12 @@ export const findProductByIdForAdmin = async (productId: number) => {
       packs: {
         orderBy: {
           id: "asc",
+        },
+      },
+
+      images: {
+        orderBy: {
+          sortOrder: "asc",
         },
       },
     },
@@ -66,6 +78,12 @@ export const updateProduct = async (
       packs: {
         orderBy: {
           id: "asc",
+        },
+      },
+
+      images: {
+        orderBy: {
+          sortOrder: "asc",
         },
       },
     },
