@@ -6,6 +6,8 @@ import {
   razorpayWebhookController,
 } from "../controllers/paymentController.js";
 
+import { paymentLimiter } from "../middleware/rateLimit.js";
+
 import { validateBody } from "../middleware/validate.js";
 
 import {
@@ -15,18 +17,29 @@ import {
 
 const router = Router();
 
+
+
 router.post(
   "/create",
+  paymentLimiter,
   validateBody(createPaymentSchema),
   createPaymentController,
 );
 
+
+
 router.post(
   "/verify",
+  paymentLimiter,
   validateBody(verifyPaymentSchema),
   verifyPaymentController,
 );
 
-router.post("/webhook", razorpayWebhookController);
+
+
+router.post(
+  "/webhook",
+  razorpayWebhookController,
+);
 
 export default router;

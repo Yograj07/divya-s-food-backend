@@ -37,6 +37,8 @@ import {
   updateProductImageSchema,
 } from "../validators/adminProductImageSchemas.js";
 
+import { getAdminInventoryController } from "../controllers/adminInventoryController.js";
+
 const router = Router();
 
 // ==========================================
@@ -44,6 +46,12 @@ const router = Router();
 // ==========================================
 
 router.get("/dashboard", requireAdmin, getAdminDashboardController);
+
+// ==========================================
+// INVENTORY
+// ==========================================
+
+router.get("/inventory", requireAdmin, getAdminInventoryController);
 
 // ==========================================
 // PRODUCTS

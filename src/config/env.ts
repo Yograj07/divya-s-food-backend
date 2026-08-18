@@ -31,14 +31,4 @@ export const env = {
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET ?? "",
 
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET ?? "",
-
-  smtpHost: process.env.SMTP_HOST ?? "",
-
-  smtpPort: Number(process.env.SMTP_PORT ?? 587),
-
-  smtpUser: process.env.SMTP_USER ?? "",
-
-  smtpPassword: process.env.SMTP_PASSWORD ?? "",
-
-  adminEmail: process.env.ADMIN_EMAIL ?? "",
 };

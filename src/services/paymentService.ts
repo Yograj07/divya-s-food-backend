@@ -73,12 +73,14 @@ export const createRazorpayOrder = async (orderId: string) => {
   if (order.payment) {
     // ------------------------------------------
     // EXISTING CREATED PAYMENT
-    //
-    // Customer opened Razorpay and abandoned it.
-    //
-    // Reuse the same application Payment and
-    // the same Razorpay Order.
     // ------------------------------------------
+    //
+    // Customer opened Razorpay but did not
+    // complete the payment.
+    //
+    // Reuse the existing local payment and
+    // Razorpay Order.
+    //
 
     if (order.payment.status === "CREATED") {
       if (!order.payment.razorpayOrderId) {
@@ -100,10 +102,17 @@ export const createRazorpayOrder = async (orderId: string) => {
 
     // ------------------------------------------
     // PREVIOUS PAYMENT FAILED
-    //
-    // Keep the same local Payment record.
-    // Create a NEW Razorpay Order.
     // ------------------------------------------
+    //
+    // IMPORTANT:
+    //
+    // A failed payment gets a NEW Razorpay
+    // Order.
+    //
+    // This prevents an old payment.failed
+    // webhook from interfering with the new
+    // payment attempt.
+    //
 
     if (order.payment.status === "FAILED") {
       const razorpayOrder = await razorpay.orders.create({
@@ -191,6 +200,10 @@ export const verifyRazorpayPayment = async (input: {
   razorpayPaymentId: string;
   razorpaySignature: string;
 }) => {
+  // ==========================================
+  // 1. FIND LOCAL PAYMENT
+  // ==========================================
+
   const payment = await findPaymentByRazorpayOrderId(input.razorpayOrderId);
 
   if (!payment) {
@@ -198,26 +211,51 @@ export const verifyRazorpayPayment = async (input: {
   }
 
   // ==========================================
-  // ALREADY PAID
+  // 2. PAYMENT ALREADY PAID
   // ==========================================
 
   if (payment.status === "PAID") {
+    if (
+      payment.razorpayPaymentId &&
+      payment.razorpayPaymentId !== input.razorpayPaymentId
+    ) {
+      throw new AppError(
+        "Payment has already been completed with a different payment ID.",
+        409,
+      );
+    }
+
     return payment;
   }
 
   // ==========================================
-  // PAYMENT ID CONSISTENCY
+  // 3. PAYMENT MUST STILL BE CREATED
+  // ==========================================
+
+  if (payment.status === "REFUNDED") {
+    throw new AppError("Payment has already been refunded.", 409);
+  }
+
+  if (payment.status !== "CREATED") {
+    throw new AppError(
+      `Payment cannot be verified from ${payment.status} status.`,
+      409,
+    );
+  }
+
+  // ==========================================
+  // 4. VERIFY PAYMENT ID CONSISTENCY
   // ==========================================
 
   if (
     payment.razorpayPaymentId &&
     payment.razorpayPaymentId !== input.razorpayPaymentId
   ) {
-    throw new AppError("Payment ID does not match.", 400);
+    throw new AppError("Payment ID does not match the local payment.", 400);
   }
 
   // ==========================================
-  // PREVENT PAYMENT ID REUSE
+  // 5. PREVENT PAYMENT ID REUSE
   // ==========================================
 
   const existingPayment = await findPaymentByRazorpayPaymentId(
@@ -225,33 +263,101 @@ export const verifyRazorpayPayment = async (input: {
   );
 
   if (existingPayment && existingPayment.id !== payment.id) {
-    throw new AppError("Payment has already been processed.", 400);
+    throw new AppError("Payment has already been processed.", 409);
   }
 
   // ==========================================
-  // VERIFY SIGNATURE
+  // 6. VERIFY RAZORPAY SIGNATURE
   // ==========================================
 
   const generatedSignature = crypto
     .createHmac("sha256", env.razorpayKeySecret)
-    .update(`${input.razorpayOrderId}|${input.razorpayPaymentId}`)
+    .update(`${payment.razorpayOrderId}|${input.razorpayPaymentId}`)
     .digest("hex");
 
   const providedSignature = input.razorpaySignature;
 
-  const signaturesMatch =
-    generatedSignature.length === providedSignature.length &&
-    crypto.timingSafeEqual(
-      Buffer.from(generatedSignature),
-      Buffer.from(providedSignature),
-    );
+  if (generatedSignature.length !== providedSignature.length) {
+    throw new AppError("Invalid payment signature.", 400);
+  }
+
+  const signaturesMatch = crypto.timingSafeEqual(
+    Buffer.from(generatedSignature, "utf8"),
+    Buffer.from(providedSignature, "utf8"),
+  );
 
   if (!signaturesMatch) {
     throw new AppError("Invalid payment signature.", 400);
   }
 
   // ==========================================
-  // MARK PAYMENT AS PAID
+  // 7. FETCH AUTHORITATIVE PAYMENT
+  //    FROM RAZORPAY
+  // ==========================================
+
+  let razorpayPayment;
+
+  try {
+    razorpayPayment = await razorpay.payments.fetch(input.razorpayPaymentId);
+  } catch (error) {
+    console.error("[PAYMENT] Failed to fetch payment from Razorpay:", error);
+
+    throw new AppError("Unable to verify payment with Razorpay.", 502);
+  }
+
+  // ==========================================
+  // 8. VERIFY PAYMENT ID
+  // ==========================================
+
+  if (razorpayPayment.id !== input.razorpayPaymentId) {
+    throw new AppError("Razorpay payment ID does not match.", 400);
+  }
+
+  // ==========================================
+  // 9. VERIFY RAZORPAY ORDER ID
+  // ==========================================
+
+  if (razorpayPayment.order_id !== payment.razorpayOrderId) {
+    throw new AppError("Razorpay payment does not belong to this order.", 400);
+  }
+
+  // ==========================================
+  // 10. VERIFY AMOUNT
+  // ==========================================
+
+  const expectedAmount = Math.round(Number(payment.amount) * 100);
+
+  if (razorpayPayment.amount !== expectedAmount) {
+    throw new AppError(
+      "Razorpay payment amount does not match the local payment.",
+      400,
+    );
+  }
+
+  // ==========================================
+  // 11. VERIFY CURRENCY
+  // ==========================================
+
+  if (razorpayPayment.currency !== payment.currency) {
+    throw new AppError(
+      "Razorpay payment currency does not match the local payment.",
+      400,
+    );
+  }
+
+  // ==========================================
+  // 12. VERIFY CAPTURED STATUS
+  // ==========================================
+
+  if (razorpayPayment.status !== "captured") {
+    throw new AppError(
+      `Payment has not been captured. Current Razorpay status: ${razorpayPayment.status}.`,
+      409,
+    );
+  }
+
+  // ==========================================
+  // 13. MARK LOCAL PAYMENT AS PAID
   // ==========================================
 
   return markPaymentAsPaid({
@@ -343,14 +449,16 @@ export const processRazorpayWebhook = async (
       throw new AppError("Webhook refund information is incomplete.", 400);
     }
 
-    // ------------------------------------------
-    // refund.created
-    // ------------------------------------------
+    // ========================================
+    // REFUND CREATED
+    // ========================================
 
     if (payload.event === "refund.created") {
       await recordWebhookEvent({
         provider: "razorpay",
+
         eventId,
+
         event: payload.event,
       });
 
@@ -361,50 +469,58 @@ export const processRazorpayWebhook = async (
       };
     }
 
-    // ------------------------------------------
-    // refund.processed
-    // ------------------------------------------
+    // ========================================
+    // REFUND PROCESSED
+    // ========================================
 
     if (payload.event === "refund.processed") {
-      const result = await markRefundProcessedByRazorpayId(razorpayRefundId);
+      const result = await markRefundProcessedByRazorpayId({
+        razorpayRefundId,
+
+        webhookProvider: "razorpay",
+
+        webhookEventId: eventId,
+
+        webhookEvent: payload.event,
+      });
 
       if (!result) {
         throw new AppError("Local refund record not found.", 404);
       }
 
-      await recordWebhookEvent({
-        provider: "razorpay",
-        eventId,
-        event: payload.event,
-      });
-
       return {
         processed: true,
+
         alreadyProcessed: result.alreadyProcessed,
+
         duplicateEvent: false,
       };
     }
 
-    // ------------------------------------------
-    // refund.failed
-    // ------------------------------------------
+    // ========================================
+    // REFUND FAILED
+    // ========================================
 
     if (payload.event === "refund.failed") {
-      const result = await markRefundFailedByRazorpayId(razorpayRefundId);
+      const result = await markRefundFailedByRazorpayId({
+        razorpayRefundId,
+
+        webhookProvider: "razorpay",
+
+        webhookEventId: eventId,
+
+        webhookEvent: payload.event,
+      });
 
       if (!result) {
         throw new AppError("Local refund record not found.", 404);
       }
 
-      await recordWebhookEvent({
-        provider: "razorpay",
-        eventId,
-        event: payload.event,
-      });
-
       return {
         processed: true,
+
         alreadyProcessed: result.alreadyProcessed ?? false,
+
         duplicateEvent: false,
       };
     }
@@ -431,47 +547,35 @@ export const processRazorpayWebhook = async (
 
     const payment = await findPaymentByRazorpayOrderId(razorpayOrderId);
 
-    if (!payment) {
-      // This can happen when the webhook belongs
-      // to an obsolete Razorpay Order from an
-      // earlier failed attempt.
+    // ----------------------------------------
+    // UNKNOWN / OBSOLETE RAZORPAY ORDER
+    // ----------------------------------------
 
+    if (!payment) {
       await recordWebhookEvent({
         provider: "razorpay",
+
         eventId,
+
         event: payload.event,
       });
 
       return {
         processed: true,
+
         alreadyProcessed: false,
+
         duplicateEvent: false,
+
         ignored: true,
+
         reason: "Payment belongs to an unknown or obsolete Razorpay order.",
       };
     }
 
-    // ------------------------------------------
-    // Already processed
-    // ------------------------------------------
-
-    if (payment.status === "PAID") {
-      await recordWebhookEvent({
-        provider: "razorpay",
-        eventId,
-        event: payload.event,
-      });
-
-      return {
-        processed: true,
-        alreadyProcessed: true,
-        duplicateEvent: false,
-      };
-    }
-
-    // ------------------------------------------
-    // Verify webhook amount
-    // ------------------------------------------
+    // ----------------------------------------
+    // VERIFY WEBHOOK AMOUNT
+    // ----------------------------------------
 
     if (
       paymentEntity?.amount !== undefined &&
@@ -483,9 +587,9 @@ export const processRazorpayWebhook = async (
       );
     }
 
-    // ------------------------------------------
-    // Verify webhook currency
-    // ------------------------------------------
+    // ----------------------------------------
+    // VERIFY WEBHOOK CURRENCY
+    // ----------------------------------------
 
     if (
       paymentEntity?.currency &&
@@ -497,21 +601,37 @@ export const processRazorpayWebhook = async (
       );
     }
 
-    await markPaymentAsPaidFromWebhook({
+    const result = await markPaymentAsPaidFromWebhook({
       paymentId: payment.id,
 
       razorpayPaymentId,
+
+      webhookProvider: "razorpay",
+
+      webhookEventId: eventId,
+
+      webhookEvent: payload.event,
     });
 
-    await recordWebhookEvent({
-      provider: "razorpay",
-      eventId,
-      event: payload.event,
-    });
+    // ----------------------------------------
+    // DUPLICATE EVENT
+    // ----------------------------------------
+
+    if (result === null) {
+      return {
+        processed: true,
+
+        alreadyProcessed: true,
+
+        duplicateEvent: true,
+      };
+    }
 
     return {
       processed: true,
+
       alreadyProcessed: false,
+
       duplicateEvent: false,
     };
   }
@@ -527,64 +647,78 @@ export const processRazorpayWebhook = async (
 
     const payment = await findPaymentByRazorpayOrderId(razorpayOrderId);
 
-    // ------------------------------------------
-    // Unknown / obsolete Razorpay Order
-    // ------------------------------------------
+    // ----------------------------------------
+    // UNKNOWN / OBSOLETE RAZORPAY ORDER
+    // ----------------------------------------
 
     if (!payment) {
       await recordWebhookEvent({
         provider: "razorpay",
+
         eventId,
+
         event: payload.event,
       });
 
       return {
         processed: true,
+
         alreadyProcessed: false,
+
         duplicateEvent: false,
+
         ignored: true,
+
         reason:
           "Payment failure belongs to an obsolete or unknown Razorpay order.",
       };
     }
 
-    // ------------------------------------------
-    // Already final
-    // ------------------------------------------
+    const result = await markPaymentAsFailedFromWebhook({
+      paymentId: payment.id,
 
-    if (payment.status === "PAID" || payment.status === "REFUNDED") {
-      await recordWebhookEvent({
-        provider: "razorpay",
-        eventId,
-        event: payload.event,
-      });
+      razorpayPaymentId,
 
+      webhookProvider: "razorpay",
+
+      webhookEventId: eventId,
+
+      webhookEvent: payload.event,
+    });
+
+    // ----------------------------------------
+    // DUPLICATE WEBHOOK
+    // ----------------------------------------
+
+    if (result === null) {
       return {
         processed: true,
+
         alreadyProcessed: true,
+
+        duplicateEvent: true,
+      };
+    }
+
+    // ----------------------------------------
+    // PAYMENT ALREADY FINAL
+    // ----------------------------------------
+
+    if (result.status === "PAID" || result.status === "REFUNDED") {
+      return {
+        processed: true,
+
+        alreadyProcessed: true,
+
         duplicateEvent: false,
       };
     }
 
-    // ------------------------------------------
-    // Mark current attempt as failed
-    // ------------------------------------------
-
-    await markPaymentAsFailedFromWebhook({
-      paymentId: payment.id,
-
-      razorpayPaymentId,
-    });
-
-    await recordWebhookEvent({
-      provider: "razorpay",
-      eventId,
-      event: payload.event,
-    });
-
     return {
       processed: true,
+
       alreadyProcessed: false,
+
       duplicateEvent: false,
     };
   }
@@ -595,13 +729,17 @@ export const processRazorpayWebhook = async (
 
   await recordWebhookEvent({
     provider: "razorpay",
+
     eventId,
+
     event: payload.event,
   });
 
   return {
     processed: false,
+
     alreadyProcessed: false,
+
     duplicateEvent: false,
   };
 };

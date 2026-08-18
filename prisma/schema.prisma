@@ -40,12 +40,10 @@ model Product {
 // ==========================================
 
 model ProductPack {
-  id        Int @id @default(autoincrement())
-  productId Int
-
-  name   String
-  weight String
-
+  id            Int     @id @default(autoincrement())
+  productId     Int
+  name          String
+  weight        String
   price         Decimal @db.Decimal(10, 2)
   originalPrice Decimal @db.Decimal(10, 2)
   badge         String?
@@ -55,6 +53,7 @@ model ProductPack {
   // ==========================================
 
   stockQuantity     Int @default(0)
+  reservedQuantity  Int @default(0)
   lowStockThreshold Int @default(5)
 
   isActive Boolean @default(true)
@@ -62,9 +61,10 @@ model ProductPack {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
-
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
   orderItems OrderItem[]
+
+  inventoryReservations InventoryReservation[]
 
   @@index([productId])
   @@index([isActive])
@@ -150,6 +150,8 @@ model Order {
   statusHistory OrderStatusHistory[]
   refunds       Refund[]
 
+  inventoryReservations InventoryReservation[]
+
   @@index([orderNumber])
   @@index([trackingId])
   @@index([status])
@@ -186,6 +188,35 @@ model OrderItem {
   @@index([productId])
   @@index([packId])
   @@map("order_items")
+}
+
+// ==========================================
+// INVENTORY RESERVATION
+// ==========================================
+
+model InventoryReservation {
+  id String @id @default(uuid())
+
+  orderId String
+  packId  Int
+
+  quantity Int
+
+  status InventoryReservationStatus @default(RESERVED)
+
+  expiresAt DateTime
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  order Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  pack  ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([packId])
+  @@index([status])
+  @@index([expiresAt])
+  @@map("inventory_reservations")
 }
 
 // ==========================================
@@ -248,7 +279,12 @@ model Refund {
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
   payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
 
-  @@index([orderId])
+  // One refund lifecycle per order.
+  //
+  // This is the database-level protection against
+  // concurrent refund creation.
+  //
+  @@unique([orderId])
   @@index([paymentId])
   @@index([status])
   @@index([createdAt])
@@ -318,4 +354,11 @@ enum PaymentStatus {
   PAID
   FAILED
   REFUNDED
+}
+
+enum InventoryReservationStatus {
+  RESERVED
+  CONSUMED
+  RELEASED
+  EXPIRED
 }

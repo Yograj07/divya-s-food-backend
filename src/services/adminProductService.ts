@@ -153,9 +153,19 @@ export const editProductPack = async (
     throw new AppError("Product pack not found.", 404);
   }
 
+  // ========================================
+  // INVENTORY SAFETY
+  // ========================================
+   
+
+  // ========================================
+  // PRICE VALIDATION
+  // ========================================
+
   const nextPrice = data.price ?? Number(pack.price);
 
-  const nextOriginalPrice = data.originalPrice ?? Number(pack.originalPrice);
+  const nextOriginalPrice =
+    data.originalPrice ?? Number(pack.originalPrice);
 
   if (nextOriginalPrice < nextPrice) {
     throw new AppError(
@@ -163,6 +173,10 @@ export const editProductPack = async (
       400,
     );
   }
+
+  // ========================================
+  // UPDATE
+  // ========================================
 
   return updateProductPack(packId, {
     name: data.name,

@@ -1,4 +1,7 @@
+import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../config/database.js";
+import { recordWebhookEventTx } from "./webhookRepository.js";
+import { AppError } from "../utils/AppError.js";
 
 // ==========================================
 // FIND REFUNDABLE ORDER
@@ -35,17 +38,53 @@ export const createRefund = async (data: {
   currency: string;
   reason?: string;
 }) => {
-  return prisma.refund.create({
-    data: {
-      orderId: data.orderId,
-      paymentId: data.paymentId,
-      amount: data.amount,
-      currency: data.currency,
-      provider: "razorpay",
-      status: "PENDING",
-      reason: data.reason,
-    },
-  });
+  try {
+    const refund = await prisma.refund.create({
+      data: {
+        orderId: data.orderId,
+        paymentId: data.paymentId,
+        amount: data.amount,
+        currency: data.currency,
+        provider: "razorpay",
+        status: "PENDING",
+        reason: data.reason,
+      },
+    });
+
+    return {
+      refund,
+      created: true,
+    };
+  } catch (error) {
+    // ========================================
+    // CONCURRENT REFUND CREATION
+    // ========================================
+    //
+    // Another request may have created the
+    // refund between our order lookup and
+    // this INSERT.
+    //
+
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      const existingRefund = await prisma.refund.findUnique({
+        where: {
+          orderId: data.orderId,
+        },
+      });
+
+      if (existingRefund) {
+        return {
+          refund: existingRefund,
+          created: false,
+        };
+      }
+    }
+
+    throw error;
+  }
 };
 
 // ==========================================
@@ -141,57 +180,91 @@ export const findRefundByRazorpayRefundId = async (
     },
   });
 };
+  
 
 // ==========================================
 // MARK REFUND PROCESSED
 // ==========================================
 //
-// This function is used by:
-//
+// Used by:
 // 1. Razorpay refund.processed webhook
-// 2. Admin refund reconciliation
+// 2. Admin reconciliation
 //
-// Final state:
+// Webhook processing:
 //
-// Refund  -> PROCESSED
-// Payment -> REFUNDED
-// Order   -> CANCELLED
-// Order.paymentStatus -> REFUNDED
+// Refund       → PROCESSED
+// Payment      → REFUNDED
+// Order        → paymentStatus REFUNDED
+// WebhookEvent → recorded
 //
-// Everything is updated inside ONE transaction.
+// All webhook-related changes happen inside
+// ONE transaction.
 //
 
-export const markRefundProcessedByRazorpayId = async (
-  razorpayRefundId: string,
-) => {
-  const refund = await prisma.refund.findUnique({
-    where: {
-      razorpayRefundId,
-    },
-  });
+// ==========================================
+// MARK REFUND PROCESSED
+// ==========================================
+//
+// Used by:
+// 1. Razorpay refund.processed webhook
+// 2. Admin reconciliation
+//
+// Provider-confirmed final state:
+//
+// Refund       → PROCESSED
+// Payment      → REFUNDED
+// Order        → paymentStatus REFUNDED
+// WebhookEvent → recorded
+//
+// Everything happens inside ONE transaction.
+//
 
-  if (!refund) {
-    return null;
-  }
+export const markRefundProcessedByRazorpayId = async (data: {
+  razorpayRefundId: string;
+  webhookProvider?: string;
+  webhookEventId?: string;
+  webhookEvent?: string;
+}) => {
+  return prisma.$transaction(async (tx) => {
+    // ========================================
+    // WEBHOOK IDEMPOTENCY
+    // ========================================
 
-  console.log("[REFUND] Existing refund:", {
-    id: refund.id,
-    razorpayRefundId: refund.razorpayRefundId,
-    status: refund.status,
-    processedAt: refund.processedAt,
-  });
+    if (data.webhookProvider && data.webhookEventId && data.webhookEvent) {
+      const existingEvent = await tx.webhookEvent.findUnique({
+        where: {
+          provider_eventId: {
+            provider: data.webhookProvider,
+            eventId: data.webhookEventId,
+          },
+        },
+      });
 
-  // ==========================================
-  // ALREADY PROCESSED
-  // ==========================================
+      if (existingEvent) {
+        return null;
+      }
+    }
 
-  if (refund.status === "PROCESSED") {
-    console.log(
-      "[REFUND] Refund already processed. Synchronizing related records.",
-    );
+    // ========================================
+    // FIND REFUND
+    // ========================================
 
-    const result = await prisma.$transaction(async (tx) => {
-      const updatedPayment = await tx.payment.update({
+    const refund = await tx.refund.findUnique({
+      where: {
+        razorpayRefundId: data.razorpayRefundId,
+      },
+    });
+
+    if (!refund) {
+      return null;
+    }
+
+    // ========================================
+    // ALREADY PROCESSED
+    // ========================================
+
+    if (refund.status === "PROCESSED") {
+      const payment = await tx.payment.update({
         where: {
           id: refund.paymentId,
         },
@@ -201,7 +274,7 @@ export const markRefundProcessedByRazorpayId = async (
         },
       });
 
-      const updatedOrder = await tx.order.update({
+      const order = await tx.order.update({
         where: {
           id: refund.orderId,
         },
@@ -211,33 +284,54 @@ export const markRefundProcessedByRazorpayId = async (
         },
       });
 
+      if (data.webhookProvider && data.webhookEventId && data.webhookEvent) {
+        await recordWebhookEventTx(tx, {
+          provider: data.webhookProvider,
+          eventId: data.webhookEventId,
+          event: data.webhookEvent,
+        });
+      }
+
       return {
-        payment: updatedPayment,
-        order: updatedOrder,
+        refund,
+        alreadyProcessed: true,
+        synchronized: true,
+        payment,
+        order,
       };
-    });
+    }
 
-    return {
-      refund,
-      alreadyProcessed: true,
-      synchronized: true,
-      payment: result.payment,
-      order: result.order,
-    };
-  }
+    // ========================================
+    // PROCESS REFUND
+    // ========================================
+    //
+    // PENDING → PROCESSED
+    //
+    // We also allow FAILED → PROCESSED here.
+    //
+    // Reason:
+    // The provider is the authoritative source
+    // for the actual refund outcome.
+    //
+    // If a refund.failed webhook arrived first
+    // and refund.processed arrives afterward,
+    // the successful provider state must win.
+    //
 
-  // ==========================================
-  // PROCESS REFUND
-  // ==========================================
+    if (refund.status !== "PENDING" && refund.status !== "FAILED") {
+      throw new AppError(
+        `Refund cannot transition from ${refund.status} to PROCESSED.`,
+        409,
+      );
+    }
 
-  const result = await prisma.$transaction(async (tx) => {
-    // --------------------------------------
-    // 1. Update refund
-    // --------------------------------------
-
-    const updatedRefund = await tx.refund.update({
+    const updatedRefund = await tx.refund.updateMany({
       where: {
         id: refund.id,
+
+        status: {
+          in: ["PENDING", "FAILED"],
+        },
       },
 
       data: {
@@ -246,11 +340,66 @@ export const markRefundProcessedByRazorpayId = async (
       },
     });
 
-    // --------------------------------------
-    // 2. Update payment
-    // --------------------------------------
+    // ========================================
+    // CONCURRENT REQUEST LOST THE RACE
+    // ========================================
 
-    await tx.payment.update({
+    if (updatedRefund.count !== 1) {
+      const currentRefund = await tx.refund.findUnique({
+        where: {
+          id: refund.id,
+        },
+      });
+
+      if (currentRefund?.status === "PROCESSED") {
+        const payment = await tx.payment.update({
+          where: {
+            id: currentRefund.paymentId,
+          },
+
+          data: {
+            status: "REFUNDED",
+          },
+        });
+
+        const order = await tx.order.update({
+          where: {
+            id: currentRefund.orderId,
+          },
+
+          data: {
+            paymentStatus: "REFUNDED",
+          },
+        });
+
+        if (data.webhookProvider && data.webhookEventId && data.webhookEvent) {
+          await recordWebhookEventTx(tx, {
+            provider: data.webhookProvider,
+            eventId: data.webhookEventId,
+            event: data.webhookEvent,
+          });
+        }
+
+        return {
+          refund: currentRefund,
+          alreadyProcessed: true,
+          synchronized: true,
+          payment,
+          order,
+        };
+      }
+
+      throw new AppError(
+        "Refund state changed while processing the refund.",
+        409,
+      );
+    }
+
+    // ========================================
+    // UPDATE PAYMENT
+    // ========================================
+
+    const payment = await tx.payment.update({
       where: {
         id: refund.paymentId,
       },
@@ -260,11 +409,11 @@ export const markRefundProcessedByRazorpayId = async (
       },
     });
 
-    // --------------------------------------
-    // 3. Update order payment status
-    // --------------------------------------
+    // ========================================
+    // UPDATE ORDER
+    // ========================================
 
-    await tx.order.update({
+    const order = await tx.order.update({
       where: {
         id: refund.orderId,
       },
@@ -274,79 +423,228 @@ export const markRefundProcessedByRazorpayId = async (
       },
     });
 
-    return updatedRefund;
-  });
+    // ========================================
+    // RECORD WEBHOOK EVENT
+    // ========================================
 
-  console.log("[REFUND] Refund processed successfully.", {
-    refundId: result.id,
-    razorpayRefundId,
-    orderId: refund.orderId,
-    paymentId: refund.paymentId,
-  });
+    if (data.webhookProvider && data.webhookEventId && data.webhookEvent) {
+      await recordWebhookEventTx(tx, {
+        provider: data.webhookProvider,
+        eventId: data.webhookEventId,
+        event: data.webhookEvent,
+      });
+    }
 
-  return {
-    refund: result,
-    alreadyProcessed: false,
-  };
+    // ========================================
+    // RETURN
+    // ========================================
+
+    const finalRefund = await tx.refund.findUniqueOrThrow({
+      where: {
+        id: refund.id,
+      },
+    });
+
+    return {
+      refund: finalRefund,
+      alreadyProcessed: false,
+      synchronized: true,
+      payment,
+      order,
+    };
+  });
 };
 
 // ==========================================
 // MARK REFUND FAILED
 // ==========================================
 //
-// IMPORTANT:
+// Provider-confirmed failure:
 //
-// A failed refund does NOT mean the payment was
-// refunded.
+// Refund       → FAILED
+// Payment      → remains PAID
+// Order        → remains CANCELLED
+// PaymentStatus→ remains PAID
+// WebhookEvent → recorded
 //
-// Therefore:
-//
-// Refund  -> FAILED
-// Payment -> remains PAID
-// Order   -> remains CANCELLED
-// PaymentStatus -> remains PAID
-//
-// Manual review/retry can happen afterward.
+// Everything happens inside ONE transaction.
 //
 
-export const markRefundFailedByRazorpayId = async (
-  razorpayRefundId: string,
-) => {
-  const refund = await prisma.refund.findUnique({
-    where: {
-      razorpayRefundId,
-    },
-  });
+export const markRefundFailedByRazorpayId = async (data: {
+  razorpayRefundId: string;
 
-  if (!refund) {
-    return null;
-  }
+  webhookProvider?: string;
+  webhookEventId?: string;
+  webhookEvent?: string;
+}) => {
+  return prisma.$transaction(async (tx) => {
+    // ========================================
+    // WEBHOOK IDEMPOTENCY
+    // ========================================
 
-  // ==========================================
-  // IDEMPOTENCY
-  // ==========================================
+    if (data.webhookProvider && data.webhookEventId && data.webhookEvent) {
+      const existingEvent = await tx.webhookEvent.findUnique({
+        where: {
+          provider_eventId: {
+            provider: data.webhookProvider,
+            eventId: data.webhookEventId,
+          },
+        },
+      });
 
-  if (refund.status === "FAILED") {
+      if (existingEvent) {
+        return null;
+      }
+    }
+
+    // ========================================
+    // FIND REFUND
+    // ========================================
+
+    const refund = await tx.refund.findUnique({
+      where: {
+        razorpayRefundId: data.razorpayRefundId,
+      },
+    });
+
+    if (!refund) {
+      return null;
+    }
+
+    // ========================================
+    // ALREADY PROCESSED
+    // ========================================
+    //
+    // A processed refund can NEVER move
+    // backwards to FAILED.
+    //
+
+    if (refund.status === "PROCESSED") {
+      if (data.webhookProvider && data.webhookEventId && data.webhookEvent) {
+        await recordWebhookEventTx(tx, {
+          provider: data.webhookProvider,
+          eventId: data.webhookEventId,
+          event: data.webhookEvent,
+        });
+      }
+
+      return {
+        refund,
+        alreadyProcessed: true,
+      };
+    }
+
+    // ========================================
+    // ALREADY FAILED
+    // ========================================
+
+    if (refund.status === "FAILED") {
+      if (data.webhookProvider && data.webhookEventId && data.webhookEvent) {
+        await recordWebhookEventTx(tx, {
+          provider: data.webhookProvider,
+          eventId: data.webhookEventId,
+          event: data.webhookEvent,
+        });
+      }
+
+      return {
+        refund,
+        alreadyProcessed: true,
+      };
+    }
+
+    // ========================================
+    // ONLY PENDING → FAILED
+    // ========================================
+
+    if (refund.status !== "PENDING") {
+      throw new AppError(
+        `Refund cannot transition from ${refund.status} to FAILED.`,
+        409,
+      );
+    }
+
+    // ========================================
+    // ATOMIC STATE TRANSITION
+    // ========================================
+
+    const updatedRefund = await tx.refund.updateMany({
+      where: {
+        id: refund.id,
+        status: "PENDING",
+      },
+
+      data: {
+        status: "FAILED",
+      },
+    });
+
+    // ========================================
+    // CONCURRENT REQUEST LOST THE RACE
+    // ========================================
+
+    if (updatedRefund.count !== 1) {
+      const currentRefund = await tx.refund.findUnique({
+        where: {
+          id: refund.id,
+        },
+      });
+
+      if (currentRefund?.status === "FAILED") {
+        if (data.webhookProvider && data.webhookEventId && data.webhookEvent) {
+          await recordWebhookEventTx(tx, {
+            provider: data.webhookProvider,
+            eventId: data.webhookEventId,
+            event: data.webhookEvent,
+          });
+        }
+
+        return {
+          refund: currentRefund,
+          alreadyProcessed: true,
+        };
+      }
+
+      if (currentRefund?.status === "PROCESSED") {
+        throw new AppError(
+          "Refund was processed while the failure was being handled.",
+          409,
+        );
+      }
+
+      throw new AppError(
+        "Refund state changed while processing the failure.",
+        409,
+      );
+    }
+
+    // ========================================
+    // RECORD WEBHOOK EVENT
+    // ========================================
+
+    if (data.webhookProvider && data.webhookEventId && data.webhookEvent) {
+      await recordWebhookEventTx(tx, {
+        provider: data.webhookProvider,
+        eventId: data.webhookEventId,
+        event: data.webhookEvent,
+      });
+    }
+
+    // ========================================
+    // RETURN
+    // ========================================
+
+    const finalRefund = await tx.refund.findUniqueOrThrow({
+      where: {
+        id: refund.id,
+      },
+    });
+
     return {
-      refund,
-      alreadyProcessed: true,
+      refund: finalRefund,
+      alreadyProcessed: false,
     };
-  }
-
-  const updatedRefund = await prisma.refund.update({
-    where: {
-      id: refund.id,
-    },
-
-    data: {
-      status: "FAILED",
-    },
   });
-
-  return {
-    refund: updatedRefund,
-    alreadyProcessed: false,
-  };
 };
 
 // ==========================================

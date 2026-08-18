@@ -1,4 +1,7 @@
 import { prisma } from "../config/database.js";
+import { AppError } from "../utils/AppError.js";
+
+const INVENTORY_RESERVATION_MINUTES = 15;
 
 // ==========================================
 // FIND ACTIVE PRODUCT PACK
@@ -70,6 +73,49 @@ export const findOrderForPaymentRetry = async (orderId: string) => {
 };
 
 // ==========================================
+// RESERVE INVENTORY
+// ==========================================
+//
+// Atomically reserves stock for an order.
+//
+// stockQuantity NOT decrease
+// here. The inventory remains physically available
+// until payment succeeds.
+//
+// available stock:
+// stockQuantity - reservedQuantity
+//
+
+const reservePackStock = async (
+  tx: Parameters<typeof prisma.$transaction>[0] extends (
+    arg: infer T,
+  ) => unknown
+    ? T
+    : never,
+  packId: number,
+  quantity: number,
+) => {
+  const affectedRows = await tx.$executeRaw`
+    UPDATE "product_packs"
+    SET "reservedQuantity" = "reservedQuantity" + ${quantity}
+    WHERE "id" = ${packId}
+      AND "isActive" = true
+      AND "stockQuantity" - "reservedQuantity" >= ${quantity}
+  `;
+
+  if (affectedRows !== 1) {
+    throw new AppError(
+      "The selected product pack does not have enough stock.",
+      409,
+    );
+  }
+};
+
+// ==========================================
+// CREATE ORDER
+// ==========================================
+
+// ==========================================
 // CREATE ORDER
 // ==========================================
 
@@ -109,7 +155,23 @@ export const createOrder = async (data: {
 }) => {
   return prisma.$transaction(async (tx) => {
     // ========================================
-    // ADDRESS
+    // 1. RESERVE INVENTORY
+    // ========================================
+
+    for (const item of data.items) {
+      await reservePackStock(tx, item.packId, item.quantity);
+    }
+
+    // ========================================
+    // 2. RESERVATION EXPIRY
+    // ========================================
+
+    const expiresAt = new Date(
+      Date.now() + INVENTORY_RESERVATION_MINUTES * 60 * 1000,
+    );
+
+    // ========================================
+    // 3. ADDRESS
     // ========================================
 
     const address = await tx.address.create({
@@ -117,7 +179,7 @@ export const createOrder = async (data: {
     });
 
     // ========================================
-    // ORDER
+    // 4. ORDER
     // ========================================
 
     const order = await tx.order.create({
@@ -170,6 +232,20 @@ export const createOrder = async (data: {
         items: true,
         statusHistory: true,
       },
+    });
+
+    // ========================================
+    // 5. CREATE INVENTORY RESERVATIONS
+    // ========================================
+
+    await tx.inventoryReservation.createMany({
+      data: data.items.map((item) => ({
+        orderId: order.id,
+        packId: item.packId,
+        quantity: item.quantity,
+        status: "RESERVED",
+        expiresAt,
+      })),
     });
 
     return order;

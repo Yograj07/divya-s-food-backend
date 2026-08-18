@@ -4,7 +4,6 @@ import {
   createRefund,
   findRefundableOrder,
   findRefundForReconciliation,
-  markRefundFailed,
   markRefundFailedByRazorpayId,
   markRefundInitiated,
   markRefundProcessedByRazorpayId,
@@ -145,13 +144,39 @@ export const cancelOrderAndRefund = async ({
   // 5. CREATE LOCAL REFUND RECORD
   // ==========================================
 
-  const refund = await createRefund({
+  const refundResult = await createRefund({
     orderId: order.id,
     paymentId: order.payment.id,
     amount: Number(order.payment.amount),
     currency: order.payment.currency,
     reason,
   });
+
+  // ==========================================
+  // ANOTHER REQUEST WON THE RACE
+  // ==========================================
+
+  if (!refundResult.created) {
+    const existingRefund = refundResult.refund;
+
+    if (existingRefund.status === "PENDING") {
+      throw new AppError(
+        "A refund is already in progress for this order.",
+        409,
+      );
+    }
+
+    if (existingRefund.status === "PROCESSED") {
+      throw new AppError("This order has already been refunded.", 409);
+    }
+
+    throw new AppError(
+      "A previous refund attempt already exists for this order.",
+      409,
+    );
+  }
+
+  const refund = refundResult.refund;
 
   // ==========================================
   // 6. CREATE RAZORPAY REFUND
@@ -175,17 +200,26 @@ export const cancelOrderAndRefund = async ({
       },
     );
   } catch (error) {
-    console.error("Razorpay refund failed:", error);
+    console.error("Unable to determine Razorpay refund result:", error);
 
-    try {
-      await markRefundFailed({
-        refundId: refund.id,
-      });
-    } catch (dbError) {
-      console.error("Failed to mark refund as FAILED:", dbError);
-    }
+    /*
+     * IMPORTANT:
+     *
+     * At this point we do NOT know whether Razorpay
+     * rejected the refund or accepted it and the
+     * response was lost.
+     *
+     * Therefore we MUST NOT mark the local refund
+     * as FAILED.
+     *
+     * The refund remains PENDING and can be resolved
+     * through reconciliation.
+     */
 
-    throw new AppError("Unable to initiate refund.", 502);
+    throw new AppError(
+      "Unable to determine the refund status with the payment provider. The refund remains pending and requires reconciliation.",
+      503,
+    );
   }
 
   // ==========================================
@@ -198,19 +232,21 @@ export const cancelOrderAndRefund = async ({
       razorpayRefund,
     );
 
-    try {
-      await markRefundFailed({
-        refundId: refund.id,
-      });
-    } catch (dbError) {
-      console.error("Failed to mark refund as FAILED:", dbError);
-    }
+    /*
+     * We received a response but cannot establish
+     * a provider refund ID.
+     *
+     * Do not incorrectly mark the refund FAILED.
+     */
 
-    throw new AppError("Invalid refund response from payment provider.", 502);
+    throw new AppError(
+      "Invalid refund response from payment provider. Manual reconciliation is required.",
+      502,
+    );
   }
 
   // ==========================================
-  // 8. PERSIST SUCCESSFUL REFUND INITIATION
+  // 8. PERSIST REFUND INITIATION
   // ==========================================
 
   try {
@@ -226,13 +262,12 @@ export const cancelOrderAndRefund = async ({
     };
   } catch (error) {
     /*
-     * IMPORTANT:
-     *
      * Razorpay already accepted the refund.
-     * We MUST NOT mark our refund as FAILED.
      *
-     * The Razorpay refund ID is available and
-     * can be reconciled using reconcileRefund().
+     * We MUST NOT mark the local refund FAILED.
+     *
+     * The provider refund ID is available and can
+     * be reconciled later.
      */
 
     console.error(
@@ -347,7 +382,9 @@ export const reconcileRefund = async (refundId: string) => {
   // ==========================================
 
   if (razorpayRefund.status === "processed") {
-    const result = await markRefundProcessedByRazorpayId(razorpayRefund.id);
+    const result = await markRefundProcessedByRazorpayId({
+      razorpayRefundId: razorpayRefund.id,
+    });
 
     if (!result) {
       throw new AppError("Local refund record not found.", 404);
@@ -366,7 +403,9 @@ export const reconcileRefund = async (refundId: string) => {
   // ==========================================
 
   if (razorpayRefund.status === "failed") {
-    const result = await markRefundFailedByRazorpayId(razorpayRefund.id);
+    const result = await markRefundFailedByRazorpayId({
+      razorpayRefundId: razorpayRefund.id,
+    });
 
     if (!result) {
       throw new AppError("Local refund record not found.", 404);

@@ -1,10 +1,17 @@
 import { clerkMiddleware } from "@clerk/express";
 import cors from "cors";
 import express from "express";
+import helmet from "helmet";
+
+import {
+  publicApiLimiter,
+  adminApiLimiter,
+} from "./middleware/rateLimit.js";
 
 import { checkDatabaseConnection } from "./config/databaseHealth.js";
 import { env } from "./config/env.js";
 import { errorHandler } from "./middleware/errorHandler.js";
+
 import productRoutes from "./routes/productRoutes.js";
 import orderRoutes from "./routes/orderRoutes.js";
 import paymentRoutes from "./routes/paymentRoutes.js";
@@ -14,23 +21,83 @@ import adminRefundRoutes from "./routes/adminRefundRoutes.js";
 
 const app = express();
 
+// ==========================================
+// PROXY
+// ==========================================
+//
+// Required when deployed behind a trusted
+// reverse proxy/load balancer so Express can
+// determine the real client IP.
+//
+
+if (env.nodeEnv === "production") {
+  app.set("trust proxy", 1);
+}
+
+// ==========================================
+// SECURITY HEADERS
+// ==========================================
+
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+  }),
+);
+
+// ==========================================
+// CORS
+// ==========================================
+
 app.use(
   cors({
     origin: env.frontendUrl,
     credentials: true,
+    methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
   }),
 );
 
-app.use("/api/payments/webhook", express.raw({ type: "application/json" }));
+// ==========================================
+// RAZORPAY WEBHOOK
+// ==========================================
+//
+// MUST remain before express.json() because
+// Razorpay signature verification requires
+// the raw request body.
+//
 
-app.use(express.json());
+app.use(
+  "/api/payments/webhook",
+  express.raw({
+    type: "application/json",
+    limit: "1mb",
+  }),
+);
+
+// ==========================================
+// JSON BODY LIMIT
+// ==========================================
+
+app.use(
+  express.json({
+    limit: "100kb",
+  }),
+);
+
+// ==========================================
+// CLERK
+// ==========================================
+
 app.use(clerkMiddleware());
+
+// ==========================================
+// HEALTH
+// ==========================================
 
 app.get("/api/health", (_req, res) => {
   res.status(200).json({
     success: true,
     message: "Divya's Food API is running.",
-    environment: env.nodeEnv,
   });
 });
 
@@ -52,12 +119,56 @@ app.get("/api/health/database", async (_req, res) => {
   }
 });
 
-app.use("/api/products", productRoutes);
-app.use("/api/orders", orderRoutes);
-app.use("/api/payments", paymentRoutes);
-app.use("/api/admin", adminRoutes);
-app.use("/api/admin/orders", adminOrderRoutes);
-app.use("/api/admin", adminRefundRoutes);
+// ==========================================
+// PUBLIC API
+// ==========================================
+
+app.use(
+  "/api/products",
+  publicApiLimiter,
+  productRoutes,
+);
+
+app.use(
+  "/api/orders",
+  publicApiLimiter,
+  orderRoutes,
+);
+
+// ==========================================
+// PAYMENTS
+// ==========================================
+
+app.use(
+  "/api/payments",
+  paymentRoutes,
+);
+
+// ==========================================
+// ADMIN API
+// ==========================================
+
+app.use(
+  "/api/admin",
+  adminApiLimiter,
+  adminRoutes,
+);
+
+app.use(
+  "/api/admin/orders",
+  adminApiLimiter,
+  adminOrderRoutes,
+);
+
+app.use(
+  "/api/admin",
+  adminApiLimiter,
+  adminRefundRoutes,
+);
+
+// ==========================================
+// ERROR HANDLER
+// ==========================================
 
 app.use(errorHandler);
 
