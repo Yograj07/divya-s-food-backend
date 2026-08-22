@@ -9,4 +9,8 @@ const adapter = new PrismaPg({
 
 export const prisma = new PrismaClient({
   adapter,
+  transactionOptions: {
+    maxWait: 15_000,
+    timeout: 30_000,
+  },
 });

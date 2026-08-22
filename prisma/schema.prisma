@@ -48,10 +48,6 @@ model ProductPack {
   originalPrice Decimal @db.Decimal(10, 2)
   badge         String?
 
-  // ==========================================
-  // INVENTORY
-  // ==========================================
-
   stockQuantity     Int @default(0)
   reservedQuantity  Int @default(0)
   lowStockThreshold Int @default(5)
@@ -61,7 +57,8 @@ model ProductPack {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  product    Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
   orderItems OrderItem[]
 
   inventoryReservations InventoryReservation[]
@@ -85,7 +82,7 @@ model ProductImage {
 
   alt       String?
   sortOrder Int     @default(0)
-  isPrimary Boolean @default(false)
+  isPrimary Boolean  @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -144,11 +141,15 @@ model Order {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  address       Address              @relation(fields: [addressId], references: [id], onDelete: Restrict)
-  items         OrderItem[]
-  payment       Payment?
+  address Address @relation(fields: [addressId], references: [id], onDelete: Restrict)
+
+  items OrderItem[]
+
+  payment Payment?
+
   statusHistory OrderStatusHistory[]
-  refunds       Refund[]
+
+  refunds Refund[]
 
   inventoryReservations InventoryReservation[]
 
@@ -171,7 +172,6 @@ model OrderItem {
   productId Int
   packId    Int
 
-  // Snapshot fields
   productName String
   packName    String
   weight      String
@@ -180,9 +180,11 @@ model OrderItem {
   unitPrice Decimal @db.Decimal(10, 2)
   subtotal  Decimal @db.Decimal(10, 2)
 
-  order   Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
-  pack    ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  pack ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
 
   @@index([orderId])
   @@index([productId])
@@ -209,8 +211,9 @@ model InventoryReservation {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  order Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  pack  ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  pack ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
 
   @@index([orderId])
   @@index([packId])
@@ -230,6 +233,8 @@ model Payment {
 
   provider String @default("razorpay")
 
+  method PaymentMethod @default(ONLINE)
+
   razorpayOrderId   String? @unique
   razorpayPaymentId String? @unique
   razorpaySignature String?
@@ -246,6 +251,7 @@ model Payment {
   refunds Refund[]
 
   @@index([status])
+  @@index([method])
   @@index([razorpayOrderId])
   @@index([razorpayPaymentId])
   @@map("payments")
@@ -276,14 +282,10 @@ model Refund {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  order   Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
   payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
 
-  // One refund lifecycle per order.
-  //
-  // This is the database-level protection against
-  // concurrent refund creation.
-  //
   @@unique([orderId])
   @@index([paymentId])
   @@index([status])
@@ -332,6 +334,11 @@ model OrderStatusHistory {
 // ==========================================
 // ENUMS
 // ==========================================
+
+enum PaymentMethod {
+  ONLINE
+  COD
+}
 
 enum OrderStatus {
   ORDER_RECEIVED

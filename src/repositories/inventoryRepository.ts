@@ -1,12 +1,11 @@
-import { TransactionClient } from "../generated/prisma/internal/prismaNamespace.js";
+import type { TransactionClient } from "../generated/prisma/internal/prismaNamespace.js";
+
 import { AppError } from "../utils/AppError.js";
+import { prisma } from "../config/database.js";
 
 // ==========================================
-// CONSUME INVENTORY RESERVATION
+// CONSUME ORDER INVENTORY
 // ==========================================
-//
-// Called when payment has been successfully
-// confirmed.
 //
 // RESERVED
 //    ↓
@@ -15,30 +14,9 @@ import { AppError } from "../utils/AppError.js";
 // stockQuantity decreases.
 // reservedQuantity decreases.
 //
-// This operation is intentionally idempotent.
-// If the reservation is already CONSUMED,
-// nothing is deducted again.
+// This operation is idempotent.
 //
-
 // ==========================================
-// CONSUME ORDER INVENTORY
-// ==========================================
-//
-// RESERVED
-//     ↓
-// CONSUMED
-//
-// This operation is idempotent and concurrency-safe.
-//
-// Only a reservation that is:
-//   - RESERVED
-//   - not expired
-//
-// can be consumed.
-//
-// The reservation state transition and inventory
-// quantity update happen inside the same transaction.
-//
 
 export const consumeOrderInventory = async (
   tx: TransactionClient,
@@ -51,6 +29,13 @@ export const consumeOrderInventory = async (
       orderId,
       status: "RESERVED",
     },
+
+    select: {
+      id: true,
+      packId: true,
+      quantity: true,
+      expiresAt: true,
+    },
   });
 
   if (reservations.length === 0) {
@@ -59,33 +44,23 @@ export const consumeOrderInventory = async (
 
   for (const reservation of reservations) {
     // ========================================
-    // ATOMIC RESERVATION STATE TRANSITION
+    // RESERVATION MUST NOT BE EXPIRED
     // ========================================
 
-    const reservationUpdate = await tx.inventoryReservation.updateMany({
-      where: {
-        id: reservation.id,
-        status: "RESERVED",
-        expiresAt: {
-          gt: now,
+    const reservationUpdate =
+      await tx.inventoryReservation.updateMany({
+        where: {
+          id: reservation.id,
+          status: "RESERVED",
+          expiresAt: {
+            gt: now,
+          },
         },
-      },
 
-      data: {
-        status: "CONSUMED",
-      },
-    });
-
-    // Another transaction may have already:
-    //
-    // RESERVED → CONSUMED
-    //
-    // or:
-    //
-    // RESERVED → EXPIRED
-    //
-    // In either case, this transaction must not
-    // consume inventory.
+        data: {
+          status: "CONSUMED",
+        },
+      });
 
     if (reservationUpdate.count !== 1) {
       throw new AppError(
@@ -98,40 +73,109 @@ export const consumeOrderInventory = async (
     // CONSUME ACTUAL STOCK
     // ========================================
 
-    const inventoryUpdate = await tx.productPack.updateMany({
-      where: {
-        id: reservation.packId,
+    const inventoryUpdate =
+      await tx.productPack.updateMany({
+        where: {
+          id: reservation.packId,
 
-        // Defensive checks.
-        //
-        // We should never consume more inventory
-        // than has actually been reserved or stocked.
+          stockQuantity: {
+            gte: reservation.quantity,
+          },
 
-        stockQuantity: {
-          gte: reservation.quantity,
+          reservedQuantity: {
+            gte: reservation.quantity,
+          },
         },
 
-        reservedQuantity: {
-          gte: reservation.quantity,
-        },
-      },
+        data: {
+          stockQuantity: {
+            decrement: reservation.quantity,
+          },
 
-      data: {
-        stockQuantity: {
-          decrement: reservation.quantity,
+          reservedQuantity: {
+            decrement: reservation.quantity,
+          },
         },
-
-        reservedQuantity: {
-          decrement: reservation.quantity,
-        },
-      },
-    });
+      });
 
     if (inventoryUpdate.count !== 1) {
       throw new AppError(
-        "Unable to consume inventory for the paid order.",
+        "Unable to consume inventory for the order.",
         409,
       );
     }
   }
+};
+
+// ==========================================
+// EXPIRE INVENTORY RESERVATIONS
+// ==========================================
+
+export const expireInventoryReservations = async () => {
+  return prisma.$transaction(async (tx) => {
+    const now = new Date();
+
+    const reservations =
+      await tx.inventoryReservation.findMany({
+        where: {
+          status: "RESERVED",
+
+          expiresAt: {
+            lte: now,
+          },
+        },
+
+        select: {
+          id: true,
+          packId: true,
+          quantity: true,
+        },
+      });
+
+    let expiredCount = 0;
+
+    for (const reservation of reservations) {
+      // ======================================
+      // ATOMIC STATE TRANSITION
+      // ======================================
+
+      const reservationUpdate =
+        await tx.inventoryReservation.updateMany({
+          where: {
+            id: reservation.id,
+            status: "RESERVED",
+          },
+
+          data: {
+            status: "EXPIRED",
+          },
+        });
+
+      if (reservationUpdate.count !== 1) {
+        continue;
+      }
+
+      // ======================================
+      // RELEASE RESERVED INVENTORY
+      // ======================================
+
+      await tx.productPack.update({
+        where: {
+          id: reservation.packId,
+        },
+
+        data: {
+          reservedQuantity: {
+            decrement: reservation.quantity,
+          },
+        },
+      });
+
+      expiredCount += 1;
+    }
+
+    return {
+      expiredCount,
+    };
+  });
 };

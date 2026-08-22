@@ -41,7 +41,7 @@ if (env.nodeEnv === "production") {
 app.use(
   helmet({
     contentSecurityPolicy: false,
-  }),
+  }) as unknown as express.RequestHandler,
 );
 
 // ==========================================

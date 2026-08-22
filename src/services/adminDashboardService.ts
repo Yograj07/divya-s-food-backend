@@ -54,6 +54,11 @@ export const getAdminDashboard = async () => {
         currency: true,
         status: true,
         paymentStatus: true,
+        payment: {
+          select: {
+            method: true,
+          },
+        },
         createdAt: true,
 
         address: {

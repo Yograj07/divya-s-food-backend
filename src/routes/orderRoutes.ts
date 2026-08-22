@@ -13,13 +13,12 @@ import {
 
 import { validateBody } from "../middleware/validate.js";
 
-import { createOrderSchema, trackOrderSchema } from "../schemas/orderSchema.js";
+import {
+  createOrderSchema,
+  trackOrderSchema,
+} from "../schemas/orderSchema.js";
 
 const router = Router();
-
-// ==========================================
-// CREATE ORDER
-// ==========================================
 
 router.post(
   "/",
@@ -28,10 +27,6 @@ router.post(
   createOrderController,
 );
 
-// ==========================================
-// TRACK ORDER
-// ==========================================
-
 router.post(
   "/track",
   orderTrackingLimiter,
@@ -39,10 +34,9 @@ router.post(
   trackOrderController,
 );
 
-// ==========================================
-// ORDER CONFIRMATION
-// ==========================================
-
-router.get("/:orderId/confirmation", getOrderConfirmationController);
+router.get(
+  "/:orderId/confirmation",
+  getOrderConfirmationController,
+);
 
 export default router;

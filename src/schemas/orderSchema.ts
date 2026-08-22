@@ -79,24 +79,16 @@ const addressSchema = z.object({
 
 export const createOrderSchema = z
   .object({
-    // Optional existing order ID.
-    //
-    // Sent when the customer retries payment
-    // for an existing unpaid order.
+    // Existing order ID is used only when
+    // resuming an unfinished ONLINE payment.
     orderId: z.string().uuid("Invalid order ID.").optional(),
 
-    // ------------------------------------------
-    // CART ITEMS
-    // ------------------------------------------
+    paymentMethod: z.enum(["ONLINE", "COD"]).default("ONLINE"),
 
     items: z
       .array(createOrderItemSchema)
       .min(1, "At least one item is required.")
       .max(50, "An order cannot contain more than 50 items."),
-
-    // ------------------------------------------
-    // DELIVERY ADDRESS
-    // ------------------------------------------
 
     address: addressSchema,
   })
@@ -112,6 +104,17 @@ export const createOrderSchema = z
         message: "Each product pack can only appear once in an order.",
       });
     }
+
+    // COD should always represent a fresh order.
+    // It must never reuse an existing unpaid
+    // ONLINE order.
+    if (value.paymentMethod === "COD" && value.orderId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["orderId"],
+        message: "COD orders cannot reuse an existing order.",
+      });
+    }
   });
 
 // ==========================================
@@ -120,7 +123,11 @@ export const createOrderSchema = z
 
 export const trackOrderSchema = z
   .object({
-    trackingId: z.string().trim().min(1, "Tracking ID is required.").optional(),
+    trackingId: z
+      .string()
+      .trim()
+      .min(1, "Tracking ID is required.")
+      .optional(),
 
     phone: z
       .string()
@@ -128,12 +135,18 @@ export const trackOrderSchema = z
       .regex(/^[6-9]\d{9}$/, "Enter a valid 10-digit Indian mobile number.")
       .optional(),
 
-    email: z.string().trim().email("Enter a valid email address.").optional(),
+    email: z
+      .string()
+      .trim()
+      .email("Enter a valid email address.")
+      .optional(),
   })
   .superRefine((value, ctx) => {
-    const providedFields = [value.trackingId, value.phone, value.email].filter(
-      Boolean,
-    );
+    const providedFields = [
+      value.trackingId,
+      value.phone,
+      value.email,
+    ].filter(Boolean);
 
     if (providedFields.length !== 1) {
       ctx.addIssue({
