@@ -21,6 +21,7 @@ model Product {
   rating      Decimal? @db.Decimal(2, 1)
   reviewCount Int      @default(0)
   currency    String   @default("INR")
+  codCharge   Decimal  @default(0) @db.Decimal(10, 2)
   isActive    Boolean  @default(true)
 
   createdAt DateTime @default(now())

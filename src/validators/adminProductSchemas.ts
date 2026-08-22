@@ -46,6 +46,12 @@ export const createProductSchema = z.object({
     .nullable()
     .optional(),
 
+  codCharge: z
+    .number()
+    .finite()
+    .min(0, "COD charge cannot be negative.")
+    .default(0),
+
   isActive: z.boolean().default(true),
 });
 
@@ -88,6 +94,12 @@ export const updateProductSchema = z
       .trim()
       .max(100, "Flavor is too long.")
       .nullable()
+      .optional(),
+
+    codCharge: z
+      .number()
+      .finite()
+      .min(0, "COD charge cannot be negative.")
       .optional(),
 
     rating: z

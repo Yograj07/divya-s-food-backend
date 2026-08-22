@@ -364,6 +364,9 @@ export const createNewOrder = async (
 
         unitPrice,
 
+
+        codCharge:
+          Number(pack.product.codCharge),
         subtotal:
           itemSubtotal,
       };
@@ -376,12 +379,19 @@ export const createNewOrder = async (
   const totals =
     calculateOrderTotals(
       orderItems.map((item) => ({
+        productId:
+          item.productId,
+
         quantity:
           item.quantity,
 
         unitPrice:
           item.unitPrice,
+
+        codCharge:
+          item.codCharge,
       })),
+      input.paymentMethod,
     );
 
   // ==========================================

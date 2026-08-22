@@ -1,0 +1,2 @@
+ALTER TABLE "products"
+ADD COLUMN "codCharge" DECIMAL(10, 2) NOT NULL DEFAULT 0;
