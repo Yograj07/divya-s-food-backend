@@ -110,6 +110,10 @@ export const addProduct = async (data: {
   brand?: string | null;
   flavor?: string | null;
   codCharge?: number;
+  weight?: number | null;
+  length?: number | null;
+  breadth?: number | null;
+  height?: number | null;
   isActive?: boolean;
 }) => {
   const existingProduct = await prisma.product.findUnique({

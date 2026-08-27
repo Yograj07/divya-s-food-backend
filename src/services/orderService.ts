@@ -13,8 +13,14 @@ import {
   findOrdersForTracking,
 } from "../repositories/orderRepository.js";
 
+import {
+  findShipmentByTrackingId,
+} from "../repositories/shipmentRepository.js";
+
 import { calculateOrderTotals } from "../utils/orderPricing.js";
 import { AppError } from "../utils/AppError.js";
+import { createShipmentForOrder } from "./shipmentService.js";
+import { getLiveShipmentTrackingForCustomer } from "./shipmentService.js";
 
 // ==========================================
 // ORDER NUMBER
@@ -426,6 +432,19 @@ export const createNewOrder = async (
       orderItems,
   });
 
+  if (input.paymentMethod === "COD") {
+    try {
+      await createShipmentForOrder(order.id);
+    } catch (error) {
+      console.error(
+        "Automatic COD shipment creation failed; shipment failure was recorded for retry:",
+        error instanceof Error
+          ? error.message
+          : "Unknown logistics error",
+      );
+    }
+  }
+
   return {
     ...order,
     paymentMethod: input.paymentMethod,
@@ -617,104 +636,206 @@ export const trackOrder = async (
     );
   }
 
-  return orders.map((order) => ({
-    id: order.id,
+  return Promise.all(
+    orders.map(async (order) => {
+      // ==========================================
+      // FIND SHIPMENT
+      // ==========================================
 
-    orderNumber:
-      order.orderNumber,
+      const shipment =
+        await findShipmentByTrackingId(
+          order.trackingId,
+        );
 
-    trackingId:
-      order.trackingId,
+      let liveTracking = null;
 
-    status:
-      order.status,
+      if (shipment?.awbNumber) {
+        try {
+          liveTracking = await getLiveShipmentTrackingForCustomer(order.trackingId);
+        } catch (error) {
+          console.error("Customer tracking provider request failed:", error);
+          throw new AppError(
+            "Tracking is temporarily unavailable. Please try again shortly.",
+            503,
+          );
+        }
+      }
 
-    createdAt:
-      order.createdAt,
+      return {
+        id: order.id,
 
-    updatedAt:
-      order.updatedAt,
+        orderNumber:
+          order.orderNumber,
 
-    subtotal:
-      Number(order.subtotal),
+        trackingId:
+          order.trackingId,
 
-    shipping:
-      Number(order.shipping),
+        status:
+          order.status,
 
-    grandTotal:
-      Number(order.grandTotal),
+        createdAt:
+          order.createdAt,
 
-    currency:
-      order.currency,
+        updatedAt:
+          order.updatedAt,
 
-    address: {
-      fullName:
-        order.address.fullName,
+        subtotal:
+          Number(order.subtotal),
 
-      addressLine1:
-        order.address.addressLine1,
+        shipping:
+          Number(order.shipping),
 
-      addressLine2:
-        order.address.addressLine2,
+        grandTotal:
+          Number(order.grandTotal),
 
-      city:
-        order.address.city,
+        currency:
+          order.currency,
 
-      state:
-        order.address.state,
+        address: {
+          fullName:
+            order.address.fullName,
 
-      pinCode:
-        order.address.pinCode,
+          addressLine1:
+            order.address.addressLine1,
 
-      landmark:
-        order.address.landmark,
-    },
+          addressLine2:
+            order.address.addressLine2,
 
-    items:
-      order.items.map(
-        (item) => ({
-          id: item.id,
+          city:
+            order.address.city,
 
-          productId:
-            item.productId,
+          state:
+            order.address.state,
 
-          packId:
-            item.packId,
+          pinCode:
+            order.address.pinCode,
 
-          productName:
-            item.productName,
+          landmark:
+            order.address.landmark,
+        },
 
-          packName:
-            item.packName,
+        items:
+          order.items.map(
+            (item) => ({
+              id: item.id,
 
-          weight:
-            item.weight,
+              productId:
+                item.productId,
 
-          quantity:
-            item.quantity,
+              packId:
+                item.packId,
 
-          unitPrice:
-            Number(item.unitPrice),
+              productName:
+                item.productName,
 
-          subtotal:
-            Number(item.subtotal),
-        }),
-      ),
+              packName:
+                item.packName,
 
-    statusHistory:
-      order.statusHistory.map(
-        (history) => ({
-          id: history.id,
+              weight:
+                item.weight,
 
-          status:
-            history.status,
+              quantity:
+                item.quantity,
 
-          note:
-            history.note,
+              unitPrice:
+                Number(item.unitPrice),
 
-          createdAt:
-            history.createdAt,
-        }),
-      ),
-  }));
+              subtotal:
+                Number(item.subtotal),
+            }),
+          ),
+
+        statusHistory:
+          order.statusHistory.map(
+            (history) => ({
+              id: history.id,
+
+              status:
+                history.status,
+
+              note:
+                history.note,
+
+              createdAt:
+                history.createdAt,
+            }),
+          ),
+
+        // ==========================================
+        // SHIPMENT
+        // ==========================================
+
+        shipment: shipment
+          ? {
+              id:
+                shipment.id,
+
+              provider:
+                shipment.provider,
+
+              environment:
+                shipment.environment,
+
+              status:
+                shipment.status,
+
+              providerStatus:
+                shipment.providerStatus,
+
+              courierId:
+                shipment.courierId,
+
+              courierName:
+                shipment.courierName,
+
+              awbNumber:
+                shipment.awbNumber,
+
+              trackingUrl:
+                shipment.trackingUrl,
+
+              labelUrl:
+                shipment.labelUrl,
+
+              bookedAt:
+                shipment.bookedAt,
+
+              pickupAt:
+                shipment.pickupAt,
+
+              pickedUpAt:
+                shipment.pickedUpAt,
+
+              deliveredAt:
+                shipment.deliveredAt,
+
+              cancelledAt:
+                shipment.cancelledAt,
+
+              statusHistory:
+                shipment.statusHistory.map(
+                  (history) => ({
+                    id:
+                      history.id,
+
+                    status:
+                      history.status,
+
+                    providerStatus:
+                      history.providerStatus,
+
+                    note:
+                      history.note,
+
+                    createdAt:
+                      history.createdAt,
+                  }),
+                ),
+            }
+          : null,
+
+        liveTracking,
+      };
+    }),
+  );
 };

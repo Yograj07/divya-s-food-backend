@@ -365,3 +365,55 @@ export const findOrdersForTracking = async (
     },
   });
 };
+// ==========================================
+// UPDATE ORDER STATUS + STATUS HISTORY
+// ==========================================
+//
+// Used when shipment lifecycle changes.
+//
+// The caller provides the Prisma transaction
+// client so shipment + order changes can happen
+// inside the same database transaction.
+// ==========================================
+
+export const updateOrderStatusWithHistory = async (
+  tx: Parameters<
+    typeof prisma.$transaction
+  >[0] extends (arg: infer T) => unknown
+    ? T
+    : never,
+  data: {
+    orderId: string;
+    status:
+      | "ORDER_RECEIVED"
+      | "PAYMENT_CONFIRMED"
+      | "PACKED"
+      | "SHIPPED"
+      | "IN_TRANSIT"
+      | "OUT_FOR_DELIVERY"
+      | "DELIVERED"
+      | "NDR"
+      | "RTO"
+      | "CANCELLED";
+    note?: string;
+  },
+) => {
+  const order = await tx.order.update({
+    where: {
+      id: data.orderId,
+    },
+    data: {
+      status: data.status,
+    },
+  });
+
+  await tx.orderStatusHistory.create({
+    data: {
+      orderId: data.orderId,
+      status: data.status,
+      note: data.note,
+    },
+  });
+
+  return order;
+};

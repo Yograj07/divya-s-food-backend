@@ -3,6 +3,7 @@ import { Router } from "express";
 import {
   createPaymentController,
   verifyPaymentController,
+  createRefundController,
   razorpayWebhookController,
 } from "../controllers/paymentController.js";
 
@@ -13,11 +14,14 @@ import { validateBody } from "../middleware/validate.js";
 import {
   createPaymentSchema,
   verifyPaymentSchema,
+  createRefundSchema,
 } from "../schemas/paymentSchema.js";
 
 const router = Router();
 
-
+// ==========================================
+// CREATE RAZORPAY ORDER
+// ==========================================
 
 router.post(
   "/create",
@@ -26,7 +30,9 @@ router.post(
   createPaymentController,
 );
 
-
+// ==========================================
+// VERIFY RAZORPAY PAYMENT
+// ==========================================
 
 router.post(
   "/verify",
@@ -35,7 +41,20 @@ router.post(
   verifyPaymentController,
 );
 
+// ==========================================
+// CREATE RAZORPAY REFUND
+// ==========================================
 
+router.post(
+  "/refund",
+  paymentLimiter,
+  validateBody(createRefundSchema),
+  createRefundController,
+);
+
+// ==========================================
+// RAZORPAY WEBHOOK
+// ==========================================
 
 router.post(
   "/webhook",

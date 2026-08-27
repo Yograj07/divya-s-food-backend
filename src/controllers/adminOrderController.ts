@@ -1,18 +1,34 @@
-import type { Request, Response } from "express";
+import type {
+  Request,
+  Response,
+} from "express";
 
 import {
   findAdminOrders,
   findAdminOrderById,
-  InvalidOrderStatusTransitionError,
-  InvalidPaymentStatusTransitionError,
-  updateAdminOrderStatus,
 } from "../repositories/adminOrderRepository.js";
 
-import type { AdminOrderStatus } from "../types/order.js";
+import {
+  createShipmentForOrder,
+  getShipmentCourierOptions,
+  assignShipmentCourier,
+  generateShipmentLabel,
+  scheduleShipmentPickup,
+  cancelShipment,
+} from "../services/shipmentService.js";
 
 import { AppError } from "../utils/AppError.js";
 
-export const getAdminOrdersController = async (req: Request, res: Response) => {
+import { env } from "../config/env.js";
+
+// ==========================================
+// GET ADMIN ORDERS
+// ==========================================
+
+export const getAdminOrdersController = async (
+  req: Request,
+  res: Response,
+) => {
   const query = req.query as {
     page?: string;
     limit?: string;
@@ -28,7 +44,11 @@ export const getAdminOrdersController = async (req: Request, res: Response) => {
     throw new AppError("Invalid page.", 400);
   }
 
-  if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 50
+  ) {
     throw new AppError("Invalid limit.", 400);
   }
 
@@ -46,6 +66,10 @@ export const getAdminOrdersController = async (req: Request, res: Response) => {
   });
 };
 
+// ==========================================
+// GET ADMIN ORDER BY ID
+// ==========================================
+
 export const getAdminOrderByIdController = async (
   req: Request,
   res: Response,
@@ -57,13 +81,19 @@ export const getAdminOrderByIdController = async (
     : orderIdFromParams;
 
   if (!orderId) {
-    throw new AppError("Order ID is required.", 400);
+    throw new AppError(
+      "Order ID is required.",
+      400,
+    );
   }
 
   const order = await findAdminOrderById(orderId);
 
   if (!order) {
-    throw new AppError("Order not found.", 404);
+    throw new AppError(
+      "Order not found.",
+      404,
+    );
   }
 
   return res.status(200).json({
@@ -72,46 +102,247 @@ export const getAdminOrderByIdController = async (
   });
 };
 
-export const updateAdminOrderStatusController = async (
+// ==========================================
+// CREATE SHIPMENT
+// ==========================================
+
+export const createAdminShipmentController =
+  async (
+    req: Request,
+    res: Response,
+  ) => {
+    const orderIdFromParams =
+      req.params.orderId;
+
+    const orderId = Array.isArray(
+      orderIdFromParams,
+    )
+      ? orderIdFromParams[0]
+      : orderIdFromParams;
+
+    if (!orderId) {
+      throw new AppError(
+        "Order ID is required.",
+        400,
+      );
+    }
+
+    const shipment =
+      await createShipmentForOrder(orderId);
+
+    return res.status(201).json({
+      success: true,
+      message:
+        env.shiprocketEnvironment === "PRODUCTION"
+          ? "Shipment created successfully in production mode."
+          : "Shipment created successfully.",
+      data: shipment,
+    });
+  };
+
+// ==========================================
+// GET COURIER OPTIONS
+// ==========================================
+
+export const getAdminShipmentCourierOptionsController =
+  async (
+    req: Request,
+    res: Response,
+  ) => {
+    const orderIdFromParams =
+      req.params.orderId;
+
+    const orderId = Array.isArray(
+      orderIdFromParams,
+    )
+      ? orderIdFromParams[0]
+      : orderIdFromParams;
+
+    if (!orderId) {
+      throw new AppError(
+        "Order ID is required.",
+        400,
+      );
+    }
+
+    const couriers =
+      await getShipmentCourierOptions(
+        orderId,
+      );
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        couriers,
+      },
+    });
+  };
+
+// ==========================================
+// ASSIGN COURIER + GENERATE AWB
+// ==========================================
+
+export const assignAdminShipmentCourierController =
+  async (
+    req: Request,
+    res: Response,
+  ) => {
+    const orderIdFromParams =
+      req.params.orderId;
+
+    const orderId = Array.isArray(
+      orderIdFromParams,
+    )
+      ? orderIdFromParams[0]
+      : orderIdFromParams;
+
+    if (!orderId) {
+      throw new AppError(
+        "Order ID is required.",
+        400,
+      );
+    }
+
+    const courierId =
+      req.body?.courierId;
+
+    if (
+      typeof courierId !== "string" ||
+      !courierId.trim()
+    ) {
+      throw new AppError(
+        "Courier ID is required.",
+        400,
+      );
+    }
+
+    const shipment =
+      await assignShipmentCourier(
+        orderId,
+        courierId,
+      );
+
+    return res.status(200).json({
+      success: true,
+      message:
+        "Courier assigned and AWB generated successfully.",
+      data: shipment,
+    });
+  };
+
+// ==========================================
+// GENERATE SHIPMENT LABEL
+// ==========================================
+
+export const generateAdminShipmentLabelController =
+  async (
+    req: Request,
+    res: Response,
+  ) => {
+    const orderIdFromParams =
+      req.params.orderId;
+
+    const orderId = Array.isArray(
+      orderIdFromParams,
+    )
+      ? orderIdFromParams[0]
+      : orderIdFromParams;
+
+    if (!orderId) {
+      throw new AppError(
+        "Order ID is required.",
+        400,
+      );
+    }
+
+    const shipment =
+      await generateShipmentLabel(
+        orderId,
+      );
+
+    return res.status(200).json({
+      success: true,
+      message:
+        "Shipment label generated successfully.",
+      data: shipment,
+    });
+  };
+
+// ==========================================
+// SCHEDULE SHIPMENT PICKUP
+// ==========================================
+
+export const scheduleAdminShipmentPickupController =
+  async (
+    req: Request,
+    res: Response,
+  ) => {
+    const orderIdFromParams =
+      req.params.orderId;
+
+    const orderId = Array.isArray(
+      orderIdFromParams,
+    )
+      ? orderIdFromParams[0]
+      : orderIdFromParams;
+
+    if (!orderId) {
+      throw new AppError(
+        "Order ID is required.",
+        400,
+      );
+    }
+
+    const pickupDate =
+      req.body?.pickupDate;
+
+    if (
+      pickupDate !== undefined &&
+      typeof pickupDate !== "string"
+    ) {
+      throw new AppError(
+        "Pickup date must be a string.",
+        400,
+      );
+    }
+
+    const shipment =
+      await scheduleShipmentPickup(
+        orderId,
+        pickupDate,
+      );
+
+    return res.status(200).json({
+      success: true,
+      message:
+        "Shipment pickup scheduled successfully.",
+      data: shipment,
+    });
+  };
+
+export const cancelAdminShipmentController = async (
   req: Request,
   res: Response,
 ) => {
-  const orderIdFromParams = req.params.orderId;
-
-  const orderId = Array.isArray(orderIdFromParams)
-    ? orderIdFromParams[0]
-    : orderIdFromParams;
+  const orderId = Array.isArray(req.params.orderId)
+    ? req.params.orderId[0]
+    : req.params.orderId;
 
   if (!orderId) {
     throw new AppError("Order ID is required.", 400);
   }
 
-  const status = req.body.status as AdminOrderStatus;
+  const reason = req.body?.reason;
 
-  try {
-    const order = await updateAdminOrderStatus({
-      orderId,
-      status,
-    });
-
-    if (!order) {
-      throw new AppError("Order not found.", 404);
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: "Order status updated successfully.",
-      data: order,
-    });
-  } catch (error) {
-    if (error instanceof InvalidOrderStatusTransitionError) {
-      throw new AppError(error.message, 400);
-    }
-
-    if (error instanceof InvalidPaymentStatusTransitionError) {
-      throw new AppError(error.message, 400);
-    }
-
-    throw error;
+  if (reason !== undefined && typeof reason !== "string") {
+    throw new AppError("Cancellation reason must be a string.", 400);
   }
+
+  const shipment = await cancelShipment(orderId, reason);
+
+  return res.status(200).json({
+    success: true,
+    message: "Shipment cancelled successfully.",
+    data: shipment,
+  });
 };

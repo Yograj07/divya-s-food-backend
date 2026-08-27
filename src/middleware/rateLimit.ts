@@ -194,3 +194,15 @@ export const adminApiLimiter = rateLimit({
       "Too many admin requests. Please try again later.",
   },
 });
+
+export const shipmentWebhookLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 60,
+  keyGenerator: getClientRateLimitKey,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many webhook requests. Please try again later.",
+  },
+});

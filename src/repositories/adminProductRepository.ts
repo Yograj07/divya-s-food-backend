@@ -65,6 +65,10 @@ export const updateProduct = async (
     brand?: string | null;
     flavor?: string | null;
     codCharge?: number;
+    weight?: number | null;
+    length?: number | null;
+    breadth?: number | null;
+    height?: number | null;
     rating?: number | null;
     reviewCount?: number;
     isActive?: boolean;
@@ -192,6 +196,10 @@ export const createProduct = async (data: {
   brand?: string | null;
   flavor?: string | null;
   codCharge?: number;
+  weight?: number | null;
+  length?: number | null;
+  breadth?: number | null;
+  height?: number | null;
   isActive?: boolean;
 }) => {
   return prisma.product.create({
@@ -202,6 +210,10 @@ export const createProduct = async (data: {
       brand: data.brand ?? null,
       flavor: data.flavor ?? null,
       codCharge: data.codCharge ?? 0,
+      weight: data.weight ?? null,
+      length: data.length ?? null,
+      breadth: data.breadth ?? null,
+      height: data.height ?? null,
       isActive: data.isActive ?? true,
     },
 

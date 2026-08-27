@@ -1,42 +1,42 @@
-import { Router } from "express";
+  import { Router } from "express";
 
-import {
-  createOrderController,
-  getOrderConfirmationController,
-  trackOrderController,
-} from "../controllers/orderController.js";
+  import {
+    createOrderController,
+    getOrderConfirmationController,
+    trackOrderController,
+  } from "../controllers/orderController.js";
 
-import {
-  orderCreationLimiter,
-  orderTrackingLimiter,
-} from "../middleware/rateLimit.js";
+  import {
+    orderCreationLimiter,
+    orderTrackingLimiter,
+  } from "../middleware/rateLimit.js";
 
-import { validateBody } from "../middleware/validate.js";
+  import { validateBody } from "../middleware/validate.js";
 
-import {
-  createOrderSchema,
-  trackOrderSchema,
-} from "../schemas/orderSchema.js";
+  import {
+    createOrderSchema,
+    trackOrderSchema,
+  } from "../schemas/orderSchema.js";
 
-const router = Router();
+  const router = Router();
 
-router.post(
-  "/",
-  orderCreationLimiter,
-  validateBody(createOrderSchema),
-  createOrderController,
-);
+  router.post(
+    "/",
+    orderCreationLimiter,
+    validateBody(createOrderSchema),
+    createOrderController,
+  );
 
-router.post(
-  "/track",
-  orderTrackingLimiter,
-  validateBody(trackOrderSchema),
-  trackOrderController,
-);
+  router.post(
+    "/track",
+    orderTrackingLimiter,
+    validateBody(trackOrderSchema),
+    trackOrderController,
+  );
 
-router.get(
-  "/:orderId/confirmation",
-  getOrderConfirmationController,
-);
+  router.get(
+    "/:orderId/confirmation",
+    getOrderConfirmationController,
+  );
 
-export default router;
+  export default router;

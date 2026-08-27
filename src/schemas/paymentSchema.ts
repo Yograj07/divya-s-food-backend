@@ -12,7 +12,9 @@ export const createPaymentSchema =
   });
 
 export type CreatePaymentInput =
-  z.infer<typeof createPaymentSchema>;
+  z.infer<
+    typeof createPaymentSchema
+  >;
 
 // ==========================================
 // VERIFY RAZORPAY PAYMENT
@@ -43,4 +45,35 @@ export const verifyPaymentSchema =
   });
 
 export type VerifyPaymentInput =
-  z.infer<typeof verifyPaymentSchema>;
+  z.infer<
+    typeof verifyPaymentSchema
+  >;
+
+// ==========================================
+// CREATE RAZORPAY REFUND
+// ==========================================
+
+export const createRefundSchema =
+  z.object({
+    orderId: z
+      .string()
+      .uuid("Invalid order ID."),
+
+    reason: z
+      .string()
+      .trim()
+      .min(
+        1,
+        "Refund reason cannot be empty.",
+      )
+      .max(
+        500,
+        "Refund reason is too long.",
+      )
+      .optional(),
+  });
+
+export type CreateRefundInput =
+  z.infer<
+    typeof createRefundSchema
+  >;

@@ -22,6 +22,10 @@ model Product {
   reviewCount Int      @default(0)
   currency    String   @default("INR")
   codCharge   Decimal  @default(0) @db.Decimal(10, 2)
+  weight      Decimal? @db.Decimal(10, 3)
+  length      Decimal? @db.Decimal(10, 2)
+  breadth     Decimal? @db.Decimal(10, 2)
+  height      Decimal? @db.Decimal(10, 2)
   isActive    Boolean  @default(true)
 
   createdAt DateTime @default(now())
@@ -64,6 +68,9 @@ model ProductPack {
 
   inventoryReservations InventoryReservation[]
 
+  shipment   Shipment? @relation(fields: [shipmentId], references: [id])
+  shipmentId String?
+
   @@index([productId])
   @@index([isActive])
   @@index([stockQuantity])
@@ -83,7 +90,7 @@ model ProductImage {
 
   alt       String?
   sortOrder Int     @default(0)
-  isPrimary Boolean  @default(false)
+  isPrimary Boolean @default(false)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -153,6 +160,8 @@ model Order {
   refunds Refund[]
 
   inventoryReservations InventoryReservation[]
+
+  shipment Shipment?
 
   @@index([orderNumber])
   @@index([trackingId])
@@ -295,6 +304,80 @@ model Refund {
 }
 
 // ==========================================
+// SHIPMENT
+// ==========================================
+
+model Shipment {
+  id String @id @default(uuid())
+
+  orderId String @unique
+
+  provider    LogisticsProvider
+  environment LogisticsEnvironment @default(TEST)
+  status      ShipmentStatus       @default(NOT_CREATED)
+
+  providerOrderId    String?
+  providerShipmentId String?
+  courierId          String?
+  courierName        String?
+  awbNumber          String?
+
+  trackingUrl String?
+  labelUrl    String?
+
+  providerStatus String?
+
+  lastErrorCode    String?
+  lastErrorMessage String?
+
+  bookedAt    DateTime?
+  pickupAt    DateTime?
+  pickedUpAt  DateTime?
+  deliveredAt DateTime?
+  cancelledAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  statusHistory ShipmentStatusHistory[]
+  productPacks  ProductPack[]
+
+  @@unique([provider, providerOrderId])
+  @@unique([provider, providerShipmentId])
+  @@unique([provider, awbNumber])
+  @@index([orderId])
+  @@index([provider])
+  @@index([status])
+  @@index([courierId])
+  @@index([awbNumber])
+  @@map("shipments")
+}
+
+// ==========================================
+// SHIPMENT STATUS HISTORY
+// ==========================================
+
+model ShipmentStatusHistory {
+  id String @id @default(uuid())
+
+  shipmentId     String
+  status         ShipmentStatus
+  providerStatus String?
+  note           String?
+
+  createdAt DateTime @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([shipmentId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("shipment_status_history")
+}
+
+// ==========================================
 // WEBHOOK EVENT
 // ==========================================
 
@@ -345,9 +428,39 @@ enum OrderStatus {
   ORDER_RECEIVED
   PAYMENT_CONFIRMED
   PACKED
+  SHIPPED
+  IN_TRANSIT
   OUT_FOR_DELIVERY
   DELIVERED
+  NDR
+  RTO
   CANCELLED
+}
+
+enum LogisticsProvider {
+  SHIPROCKET
+}
+
+enum LogisticsEnvironment {
+  TEST
+  PRODUCTION
+}
+
+enum ShipmentStatus {
+  NOT_CREATED
+  CREATED
+  COURIER_ASSIGNED
+  AWB_GENERATED
+  PICKUP_SCHEDULED
+  PICKED_UP
+  IN_TRANSIT
+  OUT_FOR_DELIVERY
+  DELIVERED
+  NDR
+  RTO
+  RTO_DELIVERED
+  CANCELLED
+  FAILED
 }
 
 enum RefundStatus {
