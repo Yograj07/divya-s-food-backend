@@ -6,7 +6,7 @@
     "scripts": {
         "dev": "tsx watch src/server.ts",
         "build": "tsc",
-        "start": "node dist/server.js",
+        "start": "node dist/src/server.js",
         "type-check": "tsc --noEmit",
         "db:seed": "tsx prisma/seed.ts"
     },
@@ -15,6 +15,7 @@
         "@prisma/adapter-pg": "^7.9.1",
         "@prisma/client": "^7.9.1",
         "@supabase/supabase-js": "^2.112.3",
+        "client": "link:@prisma\\client",
         "cors": "^2.8.5",
         "dotenv": "^17.2.2",
         "express": "^5.1.0",
@@ -22,6 +23,7 @@
         "helmet": "^8.3.0",
         "pg": "^8.22.0",
         "razorpay": "^2.9.8",
+        "save-dev": "0.0.1-security",
         "zod": "^4.4.3"
     },
     "devDependencies": {

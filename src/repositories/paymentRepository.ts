@@ -3,14 +3,14 @@ import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../config/database.js";
 import { AppError } from "../utils/AppError.js";
 
-import { consumeOrderInventory } from "./inventoryRepository.js";
 import { recordWebhookEventTx } from "./webhookRepository.js";
-
 // ==========================================
 // FIND ORDER
 // ==========================================
 
-export const findOrderById = async (orderId: string) => {
+export const findOrderById = async (
+  orderId: string,
+) => {
   return prisma.order.findUnique({
     where: {
       id: orderId,
@@ -23,18 +23,8 @@ export const findOrderById = async (orderId: string) => {
 };
 
 // ==========================================
-// CREATE PAYMENT
+// CREATE ONLINE PAYMENT
 // ==========================================
-//
-// Creates the local Payment record after a
-// Razorpay Order has been created.
-//
-// orderId is expected to be unique in the
-// Payment table.
-//
-// Concurrent requests are handled by the
-// database unique constraint.
-//
 
 export const createPayment = async (data: {
   orderId: string;
@@ -49,6 +39,8 @@ export const createPayment = async (data: {
 
         provider: "razorpay",
 
+        method: "ONLINE",
+
         razorpayOrderId: data.razorpayOrderId,
 
         amount: data.amount,
@@ -59,18 +51,6 @@ export const createPayment = async (data: {
       },
     });
   } catch (error) {
-    // ========================================
-    // CONCURRENT PAYMENT CREATION
-    // ========================================
-    //
-    // Another request may have created the
-    // Payment for this order between the
-    // order lookup and this INSERT.
-    //
-    // The database unique constraint on
-    // Payment.orderId is the final protection.
-    //
-
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2002"
@@ -125,20 +105,8 @@ export const findPaymentByRazorpayPaymentId = async (
 };
 
 // ==========================================
-// RESET FAILED PAYMENT FOR RETRY
+// RESET FAILED ONLINE PAYMENT
 // ==========================================
-//
-// FAILED
-//   ↓
-// CREATED
-//
-// A retry receives a NEW Razorpay Order.
-//
-// This is intentionally atomic.
-//
-// If another request has already changed the
-// payment state, we do not overwrite it.
-//
 
 export const resetFailedPaymentForRetry = async (data: {
   paymentId: string;
@@ -157,25 +125,17 @@ export const resetFailedPaymentForRetry = async (data: {
       throw new AppError("Payment record not found.", 404);
     }
 
-    // ========================================
-    // ALREADY PAID
-    // ========================================
+    if (payment.method !== "ONLINE") {
+      throw new AppError("Only online payments can be retried.", 409);
+    }
 
     if (payment.status === "PAID") {
       throw new AppError("Payment has already been completed.", 409);
     }
 
-    // ========================================
-    // REFUNDED
-    // ========================================
-
     if (payment.status === "REFUNDED") {
       throw new AppError("Payment has already been refunded.", 409);
     }
-
-    // ========================================
-    // ANOTHER REQUEST ALREADY RESET IT
-    // ========================================
 
     if (payment.status === "CREATED") {
       if (payment.razorpayOrderId !== data.razorpayOrderId) {
@@ -188,10 +148,6 @@ export const resetFailedPaymentForRetry = async (data: {
       return payment;
     }
 
-    // ========================================
-    // ONLY FAILED → CREATED
-    // ========================================
-
     if (payment.status !== "FAILED") {
       throw new AppError(
         `Payment cannot be retried from ${payment.status} status.`,
@@ -202,6 +158,7 @@ export const resetFailedPaymentForRetry = async (data: {
     const updatedPayment = await tx.payment.updateMany({
       where: {
         id: payment.id,
+        method: "ONLINE",
         status: "FAILED",
       },
 
@@ -222,10 +179,6 @@ export const resetFailedPaymentForRetry = async (data: {
       },
     });
 
-    // ========================================
-    // CONCURRENT REQUEST LOST THE RACE
-    // ========================================
-
     if (updatedPayment.count !== 1) {
       const currentPayment = await tx.payment.findUnique({
         where: {
@@ -245,10 +198,6 @@ export const resetFailedPaymentForRetry = async (data: {
         409,
       );
     }
-
-    // ========================================
-    // RESET ORDER PAYMENT STATE
-    // ========================================
 
     await tx.order.update({
       where: {
@@ -271,6 +220,26 @@ export const resetFailedPaymentForRetry = async (data: {
 // ==========================================
 // MARK PAYMENT AS PAID
 // ==========================================
+//
+// IMPORTANT:
+//
+// Successful online payment does NOT consume
+// inventory anymore.
+//
+// Inventory remains RESERVED until shipment
+// reaches DELIVERED.
+//
+// PAYMENT
+//    ↓
+// PAID
+//
+// INVENTORY
+//    ↓
+// RESERVED
+//
+// DELIVERED webhook later:
+// RESERVED → CONSUMED
+// ==========================================
 
 export const markPaymentAsPaid = async (data: {
   paymentId: string;
@@ -288,9 +257,9 @@ export const markPaymentAsPaid = async (data: {
       throw new AppError("Payment record not found.", 404);
     }
 
-    // ========================================
-    // IDEMPOTENT SUCCESS
-    // ========================================
+    if (payment.method !== "ONLINE") {
+      throw new AppError("This payment is not an online payment.", 409);
+    }
 
     if (payment.status === "PAID") {
       if (
@@ -303,20 +272,38 @@ export const markPaymentAsPaid = async (data: {
         );
       }
 
+      // ========================================
+      // PAYMENT ALREADY PAID
+      // ========================================
+      //
+      // The payment may have been marked PAID
+      // by the Razorpay webhook before the frontend
+      // verification request reached the backend.
+      //
+      // If frontend verification provides the
+      // signature, persist it for audit purposes.
+      // ========================================
+
+      if (!payment.razorpaySignature && data.razorpaySignature) {
+        return tx.payment.update({
+          where: {
+            id: payment.id,
+          },
+
+          data: {
+            razorpayPaymentId: data.razorpayPaymentId,
+
+            razorpaySignature: data.razorpaySignature,
+          },
+        });
+      }
+
       return payment;
     }
-
-    // ========================================
-    // INVALID FINAL STATE
-    // ========================================
 
     if (payment.status === "REFUNDED") {
       throw new AppError("Payment has already been refunded.", 400);
     }
-
-    // ========================================
-    // ONLY CREATED → PAID
-    // ========================================
 
     if (payment.status !== "CREATED") {
       throw new AppError(
@@ -325,13 +312,10 @@ export const markPaymentAsPaid = async (data: {
       );
     }
 
-    // ========================================
-    // ATOMIC STATE TRANSITION
-    // ========================================
-
     const updatedPayment = await tx.payment.updateMany({
       where: {
         id: payment.id,
+        method: "ONLINE",
         status: "CREATED",
       },
 
@@ -345,10 +329,6 @@ export const markPaymentAsPaid = async (data: {
         paidAt: new Date(),
       },
     });
-
-    // ========================================
-    // CONCURRENT REQUEST LOST THE RACE
-    // ========================================
 
     if (updatedPayment.count !== 1) {
       const currentPayment = await tx.payment.findUnique({
@@ -370,15 +350,15 @@ export const markPaymentAsPaid = async (data: {
       );
     }
 
-    // ========================================
-    // CONSUME INVENTORY
-    // ========================================
-
-    await consumeOrderInventory(tx, payment.orderId);
-
-    // ========================================
-    // UPDATE ORDER
-    // ========================================
+    // ====================================
+    // DO NOT CONSUME INVENTORY HERE
+    // ====================================
+    //
+    // Inventory remains RESERVED.
+    //
+    // It will be consumed by the shipment
+    // webhook when status becomes DELIVERED.
+    // ====================================
 
     await tx.order.update({
       where: {
@@ -411,6 +391,14 @@ export const markPaymentAsPaid = async (data: {
 // ==========================================
 // MARK PAYMENT AS PAID FROM WEBHOOK
 // ==========================================
+//
+// Razorpay webhook payment success.
+//
+// Payment becomes PAID.
+//
+// Inventory remains RESERVED until
+// shipment DELIVERED.
+// ==========================================
 
 export const markPaymentAsPaidFromWebhook = async (data: {
   paymentId: string;
@@ -421,14 +409,15 @@ export const markPaymentAsPaidFromWebhook = async (data: {
   webhookEvent: string;
 }) => {
   return prisma.$transaction(async (tx) => {
-    // ========================================
-    // WEBHOOK IDEMPOTENCY
-    // ========================================
+    // ====================================
+    // IDEMPOTENCY
+    // ====================================
 
     const existingWebhookEvent = await tx.webhookEvent.findUnique({
       where: {
         provider_eventId: {
           provider: data.webhookProvider,
+
           eventId: data.webhookEventId,
         },
       },
@@ -438,9 +427,9 @@ export const markPaymentAsPaidFromWebhook = async (data: {
       return null;
     }
 
-    // ========================================
+    // ====================================
     // FIND PAYMENT
-    // ========================================
+    // ====================================
 
     const payment = await tx.payment.findUnique({
       where: {
@@ -452,9 +441,20 @@ export const markPaymentAsPaidFromWebhook = async (data: {
       throw new AppError("Payment record not found.", 404);
     }
 
-    // ========================================
-    // IDEMPOTENT SUCCESS
-    // ========================================
+    // ====================================
+    // VALIDATE PAYMENT METHOD
+    // ====================================
+
+    if (payment.method !== "ONLINE") {
+      throw new AppError(
+        "COD payment cannot be updated by Razorpay webhook.",
+        409,
+      );
+    }
+
+    // ====================================
+    // ALREADY PAID
+    // ====================================
 
     if (payment.status === "PAID") {
       if (
@@ -469,24 +469,26 @@ export const markPaymentAsPaidFromWebhook = async (data: {
 
       await recordWebhookEventTx(tx, {
         provider: data.webhookProvider,
+
         eventId: data.webhookEventId,
+
         event: data.webhookEvent,
       });
 
       return payment;
     }
 
-    // ========================================
-    // REFUNDED IS FINAL
-    // ========================================
+    // ====================================
+    // REFUNDED
+    // ====================================
 
     if (payment.status === "REFUNDED") {
       throw new AppError("Payment has already been refunded.", 409);
     }
 
-    // ========================================
-    // ONLY CREATED → PAID
-    // ========================================
+    // ====================================
+    // VALIDATE CURRENT STATUS
+    // ====================================
 
     if (payment.status !== "CREATED") {
       throw new AppError(
@@ -495,13 +497,14 @@ export const markPaymentAsPaidFromWebhook = async (data: {
       );
     }
 
-    // ========================================
-    // ATOMIC STATE TRANSITION
-    // ========================================
+    // ====================================
+    // MARK PAYMENT PAID
+    // ====================================
 
     const updatedPayment = await tx.payment.updateMany({
       where: {
         id: payment.id,
+        method: "ONLINE",
         status: "CREATED",
       },
 
@@ -513,10 +516,6 @@ export const markPaymentAsPaidFromWebhook = async (data: {
         paidAt: new Date(),
       },
     });
-
-    // ========================================
-    // CONCURRENT REQUEST LOST THE RACE
-    // ========================================
 
     if (updatedPayment.count !== 1) {
       const currentPayment = await tx.payment.findUnique({
@@ -531,7 +530,9 @@ export const markPaymentAsPaidFromWebhook = async (data: {
       ) {
         await recordWebhookEventTx(tx, {
           provider: data.webhookProvider,
+
           eventId: data.webhookEventId,
+
           event: data.webhookEvent,
         });
 
@@ -544,15 +545,15 @@ export const markPaymentAsPaidFromWebhook = async (data: {
       );
     }
 
-    // ========================================
-    // CONSUME INVENTORY
-    // ========================================
-
-    await consumeOrderInventory(tx, payment.orderId);
-
-    // ========================================
-    // UPDATE ORDER
-    // ========================================
+    // ====================================
+    // DO NOT CONSUME INVENTORY
+    // ====================================
+    //
+    // Inventory remains RESERVED.
+    //
+    // Shipment DELIVERED webhook will
+    // consume it.
+    // ====================================
 
     await tx.order.update({
       where: {
@@ -574,13 +575,15 @@ export const markPaymentAsPaidFromWebhook = async (data: {
       },
     });
 
-    // ========================================
+    // ====================================
     // RECORD WEBHOOK EVENT
-    // ========================================
+    // ====================================
 
     await recordWebhookEventTx(tx, {
       provider: data.webhookProvider,
+
       eventId: data.webhookEventId,
+
       event: data.webhookEvent,
     });
 
@@ -593,7 +596,7 @@ export const markPaymentAsPaidFromWebhook = async (data: {
 };
 
 // ==========================================
-// MARK PAYMENT AS FAILED FROM WEBHOOK
+// MARK PAYMENT FAILED FROM WEBHOOK
 // ==========================================
 
 export const markPaymentAsFailedFromWebhook = async (data: {
@@ -605,14 +608,15 @@ export const markPaymentAsFailedFromWebhook = async (data: {
   webhookEvent: string;
 }) => {
   return prisma.$transaction(async (tx) => {
-    // ======================================
-    // WEBHOOK IDEMPOTENCY
-    // ======================================
+    // ====================================
+    // IDEMPOTENCY
+    // ====================================
 
     const existingWebhookEvent = await tx.webhookEvent.findUnique({
       where: {
         provider_eventId: {
           provider: data.webhookProvider,
+
           eventId: data.webhookEventId,
         },
       },
@@ -622,9 +626,9 @@ export const markPaymentAsFailedFromWebhook = async (data: {
       return null;
     }
 
-    // ======================================
+    // ====================================
     // FIND PAYMENT
-    // ======================================
+    // ====================================
 
     const payment = await tx.payment.findUnique({
       where: {
@@ -636,37 +640,36 @@ export const markPaymentAsFailedFromWebhook = async (data: {
       throw new AppError("Payment record not found.", 404);
     }
 
-    // ======================================
-    // ALREADY PAID
-    // ======================================
+    // ====================================
+    // VALIDATE PAYMENT METHOD
+    // ====================================
 
-    if (payment.status === "PAID") {
+    if (payment.method !== "ONLINE") {
+      throw new AppError(
+        "COD payment cannot be updated by Razorpay webhook.",
+        409,
+      );
+    }
+
+    // ====================================
+    // PAID / REFUNDED
+    // ====================================
+
+    if (payment.status === "PAID" || payment.status === "REFUNDED") {
       await recordWebhookEventTx(tx, {
         provider: data.webhookProvider,
+
         eventId: data.webhookEventId,
+
         event: data.webhookEvent,
       });
 
       return payment;
     }
 
-    // ======================================
-    // REFUNDED IS FINAL
-    // ======================================
-
-    if (payment.status === "REFUNDED") {
-      await recordWebhookEventTx(tx, {
-        provider: data.webhookProvider,
-        eventId: data.webhookEventId,
-        event: data.webhookEvent,
-      });
-
-      return payment;
-    }
-
-    // ======================================
+    // ====================================
     // ALREADY FAILED
-    // ======================================
+    // ====================================
 
     if (payment.status === "FAILED") {
       if (
@@ -681,16 +684,18 @@ export const markPaymentAsFailedFromWebhook = async (data: {
 
       await recordWebhookEventTx(tx, {
         provider: data.webhookProvider,
+
         eventId: data.webhookEventId,
+
         event: data.webhookEvent,
       });
 
       return payment;
     }
 
-    // ======================================
-    // ONLY CREATED → FAILED
-    // ======================================
+    // ====================================
+    // VALIDATE CURRENT STATUS
+    // ====================================
 
     if (payment.status !== "CREATED") {
       throw new AppError(
@@ -699,13 +704,14 @@ export const markPaymentAsFailedFromWebhook = async (data: {
       );
     }
 
-    // ======================================
-    // ATOMIC STATE TRANSITION
-    // ======================================
+    // ====================================
+    // MARK PAYMENT FAILED
+    // ====================================
 
     const updatedPayment = await tx.payment.updateMany({
       where: {
         id: payment.id,
+        method: "ONLINE",
         status: "CREATED",
       },
 
@@ -716,39 +722,16 @@ export const markPaymentAsFailedFromWebhook = async (data: {
       },
     });
 
-    // ======================================
-    // CONCURRENT REQUEST LOST THE RACE
-    // ======================================
-
     if (updatedPayment.count !== 1) {
-      const currentPayment = await tx.payment.findUnique({
-        where: {
-          id: payment.id,
-        },
-      });
-
-      if (
-        currentPayment?.status === "FAILED" &&
-        currentPayment.razorpayPaymentId === data.razorpayPaymentId
-      ) {
-        await recordWebhookEventTx(tx, {
-          provider: data.webhookProvider,
-          eventId: data.webhookEventId,
-          event: data.webhookEvent,
-        });
-
-        return currentPayment;
-      }
-
       throw new AppError(
         "Payment state changed while processing the payment.",
         409,
       );
     }
 
-    // ======================================
-    // UPDATE ORDER
-    // ======================================
+    // ====================================
+    // UPDATE ORDER PAYMENT STATUS
+    // ====================================
 
     await tx.order.update({
       where: {
@@ -760,13 +743,15 @@ export const markPaymentAsFailedFromWebhook = async (data: {
       },
     });
 
-    // ======================================
+    // ====================================
     // RECORD WEBHOOK EVENT
-    // ======================================
+    // ====================================
 
     await recordWebhookEventTx(tx, {
       provider: data.webhookProvider,
+
       eventId: data.webhookEventId,
+
       event: data.webhookEvent,
     });
 

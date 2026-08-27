@@ -21,6 +21,11 @@ model Product {
   rating      Decimal? @db.Decimal(2, 1)
   reviewCount Int      @default(0)
   currency    String   @default("INR")
+  codCharge   Decimal  @default(0) @db.Decimal(10, 2)
+  weight      Decimal? @db.Decimal(10, 3)
+  length      Decimal? @db.Decimal(10, 2)
+  breadth     Decimal? @db.Decimal(10, 2)
+  height      Decimal? @db.Decimal(10, 2)
   isActive    Boolean  @default(true)
 
   createdAt DateTime @default(now())
@@ -48,10 +53,6 @@ model ProductPack {
   originalPrice Decimal @db.Decimal(10, 2)
   badge         String?
 
-  // ==========================================
-  // INVENTORY
-  // ==========================================
-
   stockQuantity     Int @default(0)
   reservedQuantity  Int @default(0)
   lowStockThreshold Int @default(5)
@@ -61,10 +62,14 @@ model ProductPack {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  product    Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
   orderItems OrderItem[]
 
   inventoryReservations InventoryReservation[]
+
+  shipment   Shipment? @relation(fields: [shipmentId], references: [id])
+  shipmentId String?
 
   @@index([productId])
   @@index([isActive])
@@ -144,13 +149,19 @@ model Order {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  address       Address              @relation(fields: [addressId], references: [id], onDelete: Restrict)
-  items         OrderItem[]
-  payment       Payment?
+  address Address @relation(fields: [addressId], references: [id], onDelete: Restrict)
+
+  items OrderItem[]
+
+  payment Payment?
+
   statusHistory OrderStatusHistory[]
-  refunds       Refund[]
+
+  refunds Refund[]
 
   inventoryReservations InventoryReservation[]
+
+  shipment Shipment?
 
   @@index([orderNumber])
   @@index([trackingId])
@@ -171,7 +182,6 @@ model OrderItem {
   productId Int
   packId    Int
 
-  // Snapshot fields
   productName String
   packName    String
   weight      String
@@ -180,9 +190,11 @@ model OrderItem {
   unitPrice Decimal @db.Decimal(10, 2)
   subtotal  Decimal @db.Decimal(10, 2)
 
-  order   Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
-  pack    ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  pack ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
 
   @@index([orderId])
   @@index([productId])
@@ -209,8 +221,9 @@ model InventoryReservation {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  order Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  pack  ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  pack ProductPack @relation(fields: [packId], references: [id], onDelete: Restrict)
 
   @@index([orderId])
   @@index([packId])
@@ -230,6 +243,8 @@ model Payment {
 
   provider String @default("razorpay")
 
+  method PaymentMethod @default(ONLINE)
+
   razorpayOrderId   String? @unique
   razorpayPaymentId String? @unique
   razorpaySignature String?
@@ -246,6 +261,7 @@ model Payment {
   refunds Refund[]
 
   @@index([status])
+  @@index([method])
   @@index([razorpayOrderId])
   @@index([razorpayPaymentId])
   @@map("payments")
@@ -276,19 +292,89 @@ model Refund {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  order   Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
   payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
 
-  // One refund lifecycle per order.
-  //
-  // This is the database-level protection against
-  // concurrent refund creation.
-  //
   @@unique([orderId])
   @@index([paymentId])
   @@index([status])
   @@index([createdAt])
   @@map("refunds")
+}
+
+// ==========================================
+// SHIPMENT
+// ==========================================
+
+model Shipment {
+  id String @id @default(uuid())
+
+  orderId String @unique
+
+  provider    LogisticsProvider
+  environment LogisticsEnvironment @default(TEST)
+  status      ShipmentStatus       @default(NOT_CREATED)
+
+  providerOrderId    String?
+  providerShipmentId String?
+  courierId          String?
+  courierName        String?
+  awbNumber          String?
+
+  trackingUrl String?
+  labelUrl    String?
+
+  providerStatus String?
+
+  lastErrorCode    String?
+  lastErrorMessage String?
+
+  bookedAt    DateTime?
+  pickupAt    DateTime?
+  pickedUpAt  DateTime?
+  deliveredAt DateTime?
+  cancelledAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  statusHistory ShipmentStatusHistory[]
+  productPacks  ProductPack[]
+
+  @@unique([provider, providerOrderId])
+  @@unique([provider, providerShipmentId])
+  @@unique([provider, awbNumber])
+  @@index([orderId])
+  @@index([provider])
+  @@index([status])
+  @@index([courierId])
+  @@index([awbNumber])
+  @@map("shipments")
+}
+
+// ==========================================
+// SHIPMENT STATUS HISTORY
+// ==========================================
+
+model ShipmentStatusHistory {
+  id String @id @default(uuid())
+
+  shipmentId     String
+  status         ShipmentStatus
+  providerStatus String?
+  note           String?
+
+  createdAt DateTime @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([shipmentId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("shipment_status_history")
 }
 
 // ==========================================
@@ -333,13 +419,48 @@ model OrderStatusHistory {
 // ENUMS
 // ==========================================
 
+enum PaymentMethod {
+  ONLINE
+  COD
+}
+
 enum OrderStatus {
   ORDER_RECEIVED
   PAYMENT_CONFIRMED
   PACKED
+  SHIPPED
+  IN_TRANSIT
   OUT_FOR_DELIVERY
   DELIVERED
+  NDR
+  RTO
   CANCELLED
+}
+
+enum LogisticsProvider {
+  SHIPROCKET
+}
+
+enum LogisticsEnvironment {
+  TEST
+  PRODUCTION
+}
+
+enum ShipmentStatus {
+  NOT_CREATED
+  CREATED
+  COURIER_ASSIGNED
+  AWB_GENERATED
+  PICKUP_SCHEDULED
+  PICKED_UP
+  IN_TRANSIT
+  OUT_FOR_DELIVERY
+  DELIVERED
+  NDR
+  RTO
+  RTO_DELIVERED
+  CANCELLED
+  FAILED
 }
 
 enum RefundStatus {

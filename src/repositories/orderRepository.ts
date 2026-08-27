@@ -1,6 +1,7 @@
 import { prisma } from "../config/database.js";
 import { AppError } from "../utils/AppError.js";
 
+
 const INVENTORY_RESERVATION_MINUTES = 15;
 
 // ==========================================
@@ -12,6 +13,9 @@ export const findActivePackById = async (packId: number) => {
     where: {
       id: packId,
       isActive: true,
+      product: {
+        isActive: true,
+      },
     },
 
     include: {
@@ -23,15 +27,10 @@ export const findActivePackById = async (packId: number) => {
 // ==========================================
 // FIND ACTIVE PRODUCT PACKS
 // ==========================================
-//
-// Used for multi-item cart checkout.
-//
-// Only active packs are returned.
-// Product information is included because
-// OrderItem stores a snapshot of product data.
-//
 
-export const findActivePacksByIds = async (packIds: number[]) => {
+export const findActivePacksByIds = async (
+  packIds: number[],
+) => {
   return prisma.productPack.findMany({
     where: {
       id: {
@@ -39,6 +38,10 @@ export const findActivePacksByIds = async (packIds: number[]) => {
       },
 
       isActive: true,
+
+      product: {
+        isActive: true,
+      },
     },
 
     include: {
@@ -51,7 +54,9 @@ export const findActivePacksByIds = async (packIds: number[]) => {
 // FIND ORDER FOR PAYMENT RETRY
 // ==========================================
 
-export const findOrderForPaymentRetry = async (orderId: string) => {
+export const findOrderForPaymentRetry = async (
+  orderId: string,
+) => {
   return prisma.order.findUnique({
     where: {
       id: orderId,
@@ -75,21 +80,11 @@ export const findOrderForPaymentRetry = async (orderId: string) => {
 // ==========================================
 // RESERVE INVENTORY
 // ==========================================
-//
-// Atomically reserves stock for an order.
-//
-// stockQuantity NOT decrease
-// here. The inventory remains physically available
-// until payment succeeds.
-//
-// available stock:
-// stockQuantity - reservedQuantity
-//
 
 const reservePackStock = async (
-  tx: Parameters<typeof prisma.$transaction>[0] extends (
-    arg: infer T,
-  ) => unknown
+  tx: Parameters<
+    typeof prisma.$transaction
+  >[0] extends (arg: infer T) => unknown
     ? T
     : never,
   packId: number,
@@ -110,10 +105,6 @@ const reservePackStock = async (
     );
   }
 };
-
-// ==========================================
-// CREATE ORDER
-// ==========================================
 
 // ==========================================
 // CREATE ORDER
@@ -140,6 +131,8 @@ export const createOrder = async (data: {
   grandTotal: number;
   currency: string;
 
+  paymentMethod: "ONLINE" | "COD";
+
   items: Array<{
     productId: number;
     packId: number;
@@ -159,7 +152,11 @@ export const createOrder = async (data: {
     // ========================================
 
     for (const item of data.items) {
-      await reservePackStock(tx, item.packId, item.quantity);
+      await reservePackStock(
+        tx,
+        item.packId,
+        item.quantity,
+      );
     }
 
     // ========================================
@@ -167,7 +164,10 @@ export const createOrder = async (data: {
     // ========================================
 
     const expiresAt = new Date(
-      Date.now() + INVENTORY_RESERVATION_MINUTES * 60 * 1000,
+      Date.now() +
+        INVENTORY_RESERVATION_MINUTES *
+          60 *
+          1000,
     );
 
     // ========================================
@@ -179,7 +179,7 @@ export const createOrder = async (data: {
     });
 
     // ========================================
-    // 4. ORDER
+    // 4. CREATE ORDER
     // ========================================
 
     const order = await tx.order.create({
@@ -194,10 +194,6 @@ export const createOrder = async (data: {
         grandTotal: data.grandTotal,
 
         currency: data.currency,
-
-        // ======================================
-        // MULTIPLE ORDER ITEMS
-        // ======================================
 
         items: {
           create: data.items.map((item) => ({
@@ -215,21 +211,45 @@ export const createOrder = async (data: {
           })),
         },
 
-        // ======================================
-        // INITIAL STATUS
-        // ======================================
-
         statusHistory: {
           create: {
             status: "ORDER_RECEIVED",
-            note: "Order created successfully.",
+            note:
+              data.paymentMethod === "COD"
+                ? "COD order created successfully."
+                : "Order created successfully.",
           },
         },
+
+        // ======================================
+        // COD PAYMENT
+        // ======================================
+        //
+        // COD is paid only when the order is
+        // delivered and cash is collected.
+        //
+
+        ...(data.paymentMethod === "COD"
+          ? {
+              payment: {
+                create: {
+                  provider: "cod",
+                  method: "COD",
+
+                  amount: data.grandTotal,
+                  currency: data.currency,
+
+                  status: "PENDING",
+                },
+              },
+            }
+          : {}),
       },
 
       include: {
         address: true,
         items: true,
+        payment: true,
         statusHistory: true,
       },
     });
@@ -248,7 +268,27 @@ export const createOrder = async (data: {
       })),
     });
 
-    return order;
+    // ========================================
+    // 6. COD inventory remains reserved until
+    // delivery, when cash collection is recorded.
+    // ========================================
+
+    // ========================================
+    // 7. RETURN CURRENT ORDER
+    // ========================================
+
+    return tx.order.findUniqueOrThrow({
+      where: {
+        id: order.id,
+      },
+
+      include: {
+        address: true,
+        items: true,
+        payment: true,
+        statusHistory: true,
+      },
+    });
   });
 };
 
@@ -256,7 +296,9 @@ export const createOrder = async (data: {
 // FIND ORDER CONFIRMATION
 // ==========================================
 
-export const findOrderConfirmationById = async (orderId: string) => {
+export const findOrderConfirmationById = async (
+  orderId: string,
+) => {
   return prisma.order.findUnique({
     where: {
       id: orderId,
@@ -265,6 +307,7 @@ export const findOrderConfirmationById = async (orderId: string) => {
     include: {
       address: true,
       items: true,
+      payment: true,
     },
   });
 };
@@ -273,11 +316,13 @@ export const findOrderConfirmationById = async (orderId: string) => {
 // FIND ORDERS FOR TRACKING
 // ==========================================
 
-export const findOrdersForTracking = async (input: {
-  trackingId?: string;
-  phone?: string;
-  email?: string;
-}) => {
+export const findOrdersForTracking = async (
+  input: {
+    trackingId?: string;
+    phone?: string;
+    email?: string;
+  },
+) => {
   let where;
 
   if (input.trackingId) {
@@ -319,4 +364,56 @@ export const findOrdersForTracking = async (input: {
       createdAt: "desc",
     },
   });
+};
+// ==========================================
+// UPDATE ORDER STATUS + STATUS HISTORY
+// ==========================================
+//
+// Used when shipment lifecycle changes.
+//
+// The caller provides the Prisma transaction
+// client so shipment + order changes can happen
+// inside the same database transaction.
+// ==========================================
+
+export const updateOrderStatusWithHistory = async (
+  tx: Parameters<
+    typeof prisma.$transaction
+  >[0] extends (arg: infer T) => unknown
+    ? T
+    : never,
+  data: {
+    orderId: string;
+    status:
+      | "ORDER_RECEIVED"
+      | "PAYMENT_CONFIRMED"
+      | "PACKED"
+      | "SHIPPED"
+      | "IN_TRANSIT"
+      | "OUT_FOR_DELIVERY"
+      | "DELIVERED"
+      | "NDR"
+      | "RTO"
+      | "CANCELLED";
+    note?: string;
+  },
+) => {
+  const order = await tx.order.update({
+    where: {
+      id: data.orderId,
+    },
+    data: {
+      status: data.status,
+    },
+  });
+
+  await tx.orderStatusHistory.create({
+    data: {
+      orderId: data.orderId,
+      status: data.status,
+      note: data.note,
+    },
+  });
+
+  return order;
 };

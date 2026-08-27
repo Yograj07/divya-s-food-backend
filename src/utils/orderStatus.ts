@@ -20,6 +20,11 @@ export const allowedOrderTransitions: Record<
 export const isValidOrderStatusTransition = (
   currentStatus: AdminOrderStatus,
   nextStatus: AdminOrderStatus,
+  paymentMethod: "ONLINE" | "COD" = "ONLINE",
 ) => {
+  if (paymentMethod === "COD" && currentStatus === "ORDER_RECEIVED") {
+    return nextStatus === "PACKED";
+  }
+
   return allowedOrderTransitions[currentStatus].includes(nextStatus);
 };

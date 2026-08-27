@@ -19,6 +19,8 @@ import adminRoutes from "./routes/adminRoutes.js";
 import adminOrderRoutes from "./routes/adminOrderRoutes.js";
 import adminRefundRoutes from "./routes/adminRefundRoutes.js";
 
+import shipmentWebhookRoutes from "./routes/shipmentWebhookRoutes.js";
+
 const app = express();
 
 // ==========================================
@@ -41,7 +43,7 @@ if (env.nodeEnv === "production") {
 app.use(
   helmet({
     contentSecurityPolicy: false,
-  }),
+  }) as unknown as express.RequestHandler,
 );
 
 // ==========================================
@@ -164,6 +166,12 @@ app.use(
   "/api/admin",
   adminApiLimiter,
   adminRefundRoutes,
+);
+
+
+app.use(
+  "/api/webhooks",
+  shipmentWebhookRoutes,
 );
 
 // ==========================================
