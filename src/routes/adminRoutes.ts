@@ -1,63 +1,77 @@
 import { Router } from "express";
 
-import { getAdminDashboardController } from "../controllers/adminDashboardController.js";
+import {
+  getAdminDashboardController,
+} from "../controllers/adminDashboardController.js";
 
 import {
-  createAdminProductController,
-  createAdminProductPackController,
-  deleteAdminProductPackController,
-  getAdminProductController,
   getAdminProductsController,
+  getAdminProductController,
+  createAdminProductController,
   updateAdminProductController,
+  createAdminProductPackController,
   updateAdminProductPackController,
+  deleteAdminProductPackController,
 } from "../controllers/adminProductController.js";
 
-import { requireAdmin } from "../middleware/requireAdmin.js";
-import { validateBody } from "../middleware/validate.js";
-
 import {
-  createProductPackSchema,
-  createProductSchema,
-  updateProductPackSchema,
-  updateProductSchema,
-} from "../validators/adminProductSchemas.js";
-
-import {
-  confirmProductImageUploadController,
   createProductImageUploadController,
+  confirmProductImageUploadController,
   deleteProductImageController,
-  reorderProductImagesController,
   updateProductImageController,
+  reorderProductImagesController,
 } from "../controllers/adminProductImageController.js";
 
 import {
-  confirmProductImageUploadSchema,
+  getAdminInventoryController,
+} from "../controllers/adminInventoryController.js";
+
+import { requireAdmin } from "../middleware/requireAdmin.js";
+import { validateBody } from "../middleware/validate.js";
+import {
+  createProductSchema,
+  updateProductSchema,
+  createProductPackSchema,
+  updateProductPackSchema,
+} from "../validators/adminProductSchemas.js";
+import {
   createProductImageUploadSchema,
+  confirmProductImageUploadSchema,
   reorderProductImagesSchema,
   updateProductImageSchema,
 } from "../validators/adminProductImageSchemas.js";
 
-import { getAdminInventoryController } from "../controllers/adminInventoryController.js";
-
 const router = Router();
 
 // ==========================================
-// DASHBOARD
+// ADMIN DASHBOARD
 // ==========================================
 
-router.get("/dashboard", requireAdmin, getAdminDashboardController);
+router.get(
+  "/dashboard",
+  requireAdmin,
+  getAdminDashboardController,
+);
 
 // ==========================================
-// INVENTORY
+// ADMIN INVENTORY
 // ==========================================
 
-router.get("/inventory", requireAdmin, getAdminInventoryController);
+router.get(
+  "/inventory",
+  requireAdmin,
+  getAdminInventoryController,
+);
 
 // ==========================================
-// PRODUCTS
+// ADMIN PRODUCTS
 // ==========================================
 
-router.get("/products", requireAdmin, getAdminProductsController);
+router.get(
+  "/products",
+  requireAdmin,
+  getAdminProductsController,
+);
 
 router.post(
   "/products",
@@ -66,7 +80,11 @@ router.post(
   createAdminProductController,
 );
 
-router.get("/products/:productId", requireAdmin, getAdminProductController);
+router.get(
+  "/products/:productId",
+  requireAdmin,
+  getAdminProductController,
+);
 
 router.patch(
   "/products/:productId",
@@ -76,7 +94,7 @@ router.patch(
 );
 
 // ==========================================
-// PRODUCT PACKS
+// ADMIN PRODUCT PACKS
 // ==========================================
 
 router.post(
@@ -100,7 +118,7 @@ router.delete(
 );
 
 // ==========================================
-// PRODUCT IMAGES
+// ADMIN PRODUCT IMAGES
 // ==========================================
 
 router.post(
@@ -117,10 +135,11 @@ router.post(
   confirmProductImageUploadController,
 );
 
-router.delete(
-  "/products/:productId/images/:imageId",
+router.patch(
+  "/products/:productId/images/reorder",
   requireAdmin,
-  deleteProductImageController,
+  validateBody(reorderProductImagesSchema),
+  reorderProductImagesController,
 );
 
 router.patch(
@@ -130,11 +149,11 @@ router.patch(
   updateProductImageController,
 );
 
-router.patch(
-  "/products/:productId/images/reorder",
+router.delete(
+  "/products/:productId/images/:imageId",
   requireAdmin,
-  validateBody(reorderProductImagesSchema),
-  reorderProductImagesController,
+  deleteProductImageController,
 );
 
 export default router;
+

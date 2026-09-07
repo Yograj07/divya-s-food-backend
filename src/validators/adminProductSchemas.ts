@@ -46,6 +46,17 @@ export const createProductSchema = z.object({
     .nullable()
     .optional(),
 
+  codCharge: z
+    .number()
+    .finite()
+    .min(0, "COD charge cannot be negative.")
+    .default(0),
+
+  weight: z.number().finite().positive("Weight must be greater than zero.").nullable().optional(),
+  length: z.number().finite().positive("Length must be greater than zero.").nullable().optional(),
+  breadth: z.number().finite().positive("Breadth must be greater than zero.").nullable().optional(),
+  height: z.number().finite().positive("Height must be greater than zero.").nullable().optional(),
+
   isActive: z.boolean().default(true),
 });
 
@@ -89,6 +100,17 @@ export const updateProductSchema = z
       .max(100, "Flavor is too long.")
       .nullable()
       .optional(),
+
+    codCharge: z
+      .number()
+      .finite()
+      .min(0, "COD charge cannot be negative.")
+      .optional(),
+
+    weight: z.number().finite().positive("Weight must be greater than zero.").nullable().optional(),
+    length: z.number().finite().positive("Length must be greater than zero.").nullable().optional(),
+    breadth: z.number().finite().positive("Breadth must be greater than zero.").nullable().optional(),
+    height: z.number().finite().positive("Height must be greater than zero.").nullable().optional(),
 
     rating: z
       .number()

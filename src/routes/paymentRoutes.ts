@@ -17,7 +17,9 @@ import {
 
 const router = Router();
 
-
+// ==========================================
+// CREATE RAZORPAY ORDER
+// ==========================================
 
 router.post(
   "/create",
@@ -26,7 +28,9 @@ router.post(
   createPaymentController,
 );
 
-
+// ==========================================
+// VERIFY RAZORPAY PAYMENT
+// ==========================================
 
 router.post(
   "/verify",
@@ -35,11 +39,13 @@ router.post(
   verifyPaymentController,
 );
 
-
+// ==========================================
+// RAZORPAY WEBHOOK
+// ==========================================
 
 router.post(
   "/webhook",
   razorpayWebhookController,
 );
 
-export default router;
+export default router;
