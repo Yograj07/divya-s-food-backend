@@ -9,6 +9,7 @@ import {
   generateAdminShipmentLabelController,
   scheduleAdminShipmentPickupController,
   cancelAdminShipmentController,
+  generateShadowfaxCustomLabelController,
 } from "../controllers/adminOrderController.js";
 
 import { requireAdmin } from "../middleware/requireAdmin.js";
@@ -75,13 +76,23 @@ router.post(
 );
 
 // ==========================================
-// GENERATE LABEL
+// GENERATE LABEL (SHIPROCKET)
 // ==========================================
 
 router.post(
   "/:orderId/shipment/label",
   requireAdmin,
   generateAdminShipmentLabelController,
+);
+
+// ==========================================
+// GENERATE CUSTOM LABEL (SHADOWFAX)
+// ==========================================
+
+router.get(
+  "/:orderId/shipment/shadowfax-label",
+  requireAdmin,
+  generateShadowfaxCustomLabelController,
 );
 
 // ==========================================

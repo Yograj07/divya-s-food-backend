@@ -31,7 +31,6 @@ import {
 } from "../repositories/webhookRepository.js";
 
 import { AppError } from "../utils/AppError.js";
-import { createShipmentForOrder } from "./shipmentService.js";
 
 // ==========================================
 // CREATE / REUSE RAZORPAY ORDER
@@ -75,6 +74,17 @@ export const createRazorpayOrder = async (
   ) {
     throw new AppError(
       "This order has already been refunded.",
+      400,
+    );
+  }
+
+  const amountInPaise = Math.round(
+    Number(order.grandTotal) * 100,
+  );
+
+  if (amountInPaise < 100) {
+    throw new AppError(
+      "Order amount must be at least ₹1.00 (100 paise).",
       400,
     );
   }
@@ -130,21 +140,20 @@ export const createRazorpayOrder = async (
       order.payment.status ===
       "FAILED"
     ) {
-      const razorpayOrder =
-        await razorpay.orders.create({
-          amount:
-            Math.round(
-              Number(
-                order.grandTotal,
-              ) * 100,
-            ),
-
-          currency:
-            order.currency,
-
-          receipt:
-            order.orderNumber,
+      let razorpayOrder;
+      try {
+        razorpayOrder = await razorpay.orders.create({
+          amount: amountInPaise,
+          currency: order.currency,
+          receipt: order.orderNumber,
         });
+      } catch (error: any) {
+        console.error("[PAYMENT] Failed to create Razorpay order for retry:", error);
+        if (error?.statusCode === 401 || (error?.error?.code === "BAD_REQUEST_ERROR" && error?.error?.description?.includes("authenticate"))) {
+          throw new AppError("Razorpay authentication failed. Please check your credentials.", 401);
+        }
+        throw new AppError(error?.error?.description || "Failed to create Razorpay order.", 500);
+      }
 
       const payment =
         await resetFailedPaymentForRetry(
@@ -208,21 +217,20 @@ export const createRazorpayOrder = async (
   // CREATE NEW RAZORPAY ORDER
   // ==========================================
 
-  const razorpayOrder =
-    await razorpay.orders.create({
-      amount:
-        Math.round(
-          Number(
-            order.grandTotal,
-          ) * 100,
-        ),
-
-      currency:
-        order.currency,
-
-      receipt:
-        order.orderNumber,
+  let razorpayOrder;
+  try {
+    razorpayOrder = await razorpay.orders.create({
+      amount: amountInPaise,
+      currency: order.currency,
+      receipt: order.orderNumber,
     });
+  } catch (error: any) {
+    console.error("[PAYMENT] Failed to create Razorpay order:", error);
+    if (error?.statusCode === 401 || (error?.error?.code === "BAD_REQUEST_ERROR" && error?.error?.description?.includes("authenticate"))) {
+      throw new AppError("Razorpay authentication failed. Please check your credentials.", 401);
+    }
+    throw new AppError(error?.error?.description || "Failed to create Razorpay order.", 500);
+  }
 
   const payment =
     await createPayment({
@@ -625,19 +633,6 @@ export const verifyRazorpayPayment =
       razorpaySignature:
         input.razorpaySignature,
       });
-
-    try {
-      await createShipmentForOrder(
-        paidPayment.orderId,
-      );
-    } catch (error) {
-      console.error(
-        "Automatic prepaid shipment creation failed; shipment failure was recorded for retry:",
-        error instanceof Error
-          ? error.message
-          : "Unknown logistics error",
-      );
-    }
 
     return paidPayment;
   };
@@ -1269,19 +1264,6 @@ export const processRazorpayWebhook =
 
           duplicateEvent: true,
         };
-      }
-
-      try {
-        await createShipmentForOrder(
-          payment.orderId,
-        );
-      } catch (error) {
-        console.error(
-          "Automatic webhook shipment creation failed; shipment failure was recorded for retry:",
-          error instanceof Error
-            ? error.message
-            : "Unknown logistics error",
-        );
       }
 
       return {

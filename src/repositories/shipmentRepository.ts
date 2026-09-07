@@ -12,18 +12,15 @@ const shipmentInclude = {
   order: {
     include: {
       address: true,
-
       items: {
         include: {
           product: true,
           pack: true,
         },
       },
-
       payment: true,
     },
   },
-
   statusHistory: {
     orderBy: {
       createdAt: "asc" as const,
@@ -35,14 +32,11 @@ const shipmentInclude = {
 // FIND SHIPMENT BY ID
 // ==========================================
 
-export const findShipmentById = async (
-  shipmentId: string,
-) => {
+export const findShipmentById = async (shipmentId: string) => {
   return prisma.shipment.findUnique({
     where: {
       id: shipmentId,
     },
-
     include: shipmentInclude,
   });
 };
@@ -51,17 +45,28 @@ export const findShipmentById = async (
 // FIND SHIPMENT BY ORDER ID
 // ==========================================
 //
-// One order currently has one shipment.
+// The current shipment is the newest non-cancelled shipment. If every
+// shipment is cancelled, return the newest cancelled shipment so its state
+// remains visible and eligible for a replacement.
 //
 
-export const findShipmentByOrderId = async (
-  orderId: string,
-) => {
-  return prisma.shipment.findUnique({
+export const findShipmentByOrderId = async (orderId: string) => {
+  const activeShipment = await prisma.shipment.findFirst({
     where: {
       orderId,
+      status: { not: "CANCELLED" },
     },
+    orderBy: { createdAt: "desc" },
+    include: shipmentInclude,
+  });
 
+  if (activeShipment) {
+    return activeShipment;
+  }
+
+  return prisma.shipment.findFirst({
+    where: { orderId },
+    orderBy: { createdAt: "desc" },
     include: shipmentInclude,
   });
 };
@@ -77,19 +82,33 @@ export const findShipmentByOrderId = async (
 // DFT-XXXXXXXXXXXX
 //
 
-export const findShipmentByTrackingId = async (
-  trackingId: string,
-) => {
-  return prisma.shipment.findFirst({
+export const findShipmentByTrackingId = async (trackingId: string) => {
+  const activeShipment = await prisma.shipment.findFirst({
     where: {
       order: {
         trackingId,
       },
+      status: { not: "CANCELLED" },
     },
+    orderBy: { createdAt: "desc" },
+    include: shipmentInclude,
+  });
 
+  if (activeShipment) {
+    return activeShipment;
+  }
+
+  return prisma.shipment.findFirst({
+    where: {
+      order: { trackingId },
+    },
+    orderBy: { createdAt: "desc" },
     include: shipmentInclude,
   });
 };
+
+export const getShipmentAttemptCount = async (orderId: string) =>
+  prisma.shipment.count({ where: { orderId } });
 
 // ==========================================
 // FIND BY PROVIDER ORDER ID
@@ -100,7 +119,7 @@ export const findShipmentByTrackingId = async (
 //
 
 export const findShipmentByProviderOrderId = async (
-  provider: "SHIPROCKET",
+  provider: "SHIPROCKET" | "SHADOWFAX",
   providerOrderId: string,
 ) => {
   return prisma.shipment.findUnique({
@@ -110,7 +129,6 @@ export const findShipmentByProviderOrderId = async (
         providerOrderId,
       },
     },
-
     include: shipmentInclude,
   });
 };
@@ -119,22 +137,20 @@ export const findShipmentByProviderOrderId = async (
 // FIND BY PROVIDER SHIPMENT ID
 // ==========================================
 
-export const findShipmentByProviderShipmentId =
-  async (
-    provider: "SHIPROCKET",
-    providerShipmentId: string,
-  ) => {
-    return prisma.shipment.findUnique({
-      where: {
-        provider_providerShipmentId: {
-          provider,
-          providerShipmentId,
-        },
+export const findShipmentByProviderShipmentId = async (
+  provider: "SHIPROCKET" | "SHADOWFAX",
+  providerShipmentId: string,
+) => {
+  return prisma.shipment.findUnique({
+    where: {
+      provider_providerShipmentId: {
+        provider,
+        providerShipmentId,
       },
-
-      include: shipmentInclude,
-    });
-  };
+    },
+    include: shipmentInclude,
+  });
+};
 
 // ==========================================
 // FIND BY AWB
@@ -145,7 +161,7 @@ export const findShipmentByProviderShipmentId =
 //
 
 export const findShipmentByAwb = async (
-  provider: "SHIPROCKET",
+  provider: "SHIPROCKET" | "SHADOWFAX",
   awbNumber: string,
 ) => {
   return prisma.shipment.findUnique({
@@ -155,7 +171,6 @@ export const findShipmentByAwb = async (
         awbNumber,
       },
     },
-
     include: shipmentInclude,
   });
 };
@@ -166,11 +181,8 @@ export const findShipmentByAwb = async (
 
 export const createShipment = async (data: {
   orderId: string;
-
-  provider: "SHIPROCKET";
-
+  provider: "SHIPROCKET" | "SHADOWFAX";
   environment?: "TEST" | "PRODUCTION";
-
   status?:
     | "NOT_CREATED"
     | "CREATED"
@@ -186,60 +198,30 @@ export const createShipment = async (data: {
     | "RTO_DELIVERED"
     | "CANCELLED"
     | "FAILED";
-
   providerOrderId?: string;
-
   providerShipmentId?: string;
-
   courierId?: string;
-
   courierName?: string;
-
   awbNumber?: string;
-
   trackingUrl?: string;
-
   labelUrl?: string;
-
   providerStatus?: string;
 }) => {
   return prisma.shipment.create({
     data: {
       orderId: data.orderId,
-
       provider: data.provider,
-
-      environment:
-        data.environment ?? "TEST",
-
-      status:
-        data.status ?? "NOT_CREATED",
-
-      providerOrderId:
-        data.providerOrderId,
-
-      providerShipmentId:
-        data.providerShipmentId,
-
-      courierId:
-        data.courierId,
-
-      courierName:
-        data.courierName,
-
-      awbNumber:
-        data.awbNumber,
-
-      trackingUrl:
-        data.trackingUrl,
-
-      labelUrl:
-        data.labelUrl,
-
-      providerStatus:
-        data.providerStatus,
+      environment: data.environment ?? "TEST",
+      status: data.status ?? "NOT_CREATED",
+      providerOrderId: data.providerOrderId,
+      providerShipmentId: data.providerShipmentId,
+      courierId: data.courierId,
+      courierName: data.courierName,
+      awbNumber: data.awbNumber,
+      trackingUrl: data.trackingUrl,
+      labelUrl: data.labelUrl,
+      providerStatus: data.providerStatus,
     },
-
     include: shipmentInclude,
   });
 };
@@ -250,7 +232,6 @@ export const createShipment = async (data: {
 
 export const updateShipment = async (
   shipmentId: string,
-
   data: {
     status?:
       | "NOT_CREATED"
@@ -267,35 +248,22 @@ export const updateShipment = async (
       | "RTO_DELIVERED"
       | "CANCELLED"
       | "FAILED";
-
+    provider?: "SHIPROCKET" | "SHADOWFAX";
+    environment?: "TEST" | "PRODUCTION";
     providerOrderId?: string | null;
-
     providerShipmentId?: string | null;
-
     courierId?: string | null;
-
     courierName?: string | null;
-
     awbNumber?: string | null;
-
     trackingUrl?: string | null;
-
     labelUrl?: string | null;
-
     providerStatus?: string | null;
-
     lastErrorCode?: string | null;
-
     lastErrorMessage?: string | null;
-
     bookedAt?: Date | null;
-
     pickupAt?: Date | null;
-
     pickedUpAt?: Date | null;
-
     deliveredAt?: Date | null;
-
     cancelledAt?: Date | null;
   },
 ) => {
@@ -303,9 +271,7 @@ export const updateShipment = async (
     where: {
       id: shipmentId,
     },
-
     data,
-
     include: shipmentInclude,
   });
 };
@@ -314,46 +280,35 @@ export const updateShipment = async (
 // CREATE SHIPMENT STATUS HISTORY
 // ==========================================
 
-export const createShipmentStatusHistory =
-  async (data: {
-    shipmentId: string;
-
-    status:
-      | "NOT_CREATED"
-      | "CREATED"
-      | "COURIER_ASSIGNED"
-      | "AWB_GENERATED"
-      | "PICKUP_SCHEDULED"
-      | "PICKED_UP"
-      | "IN_TRANSIT"
-      | "OUT_FOR_DELIVERY"
-      | "DELIVERED"
-      | "NDR"
-      | "RTO"
-      | "RTO_DELIVERED"
-      | "CANCELLED"
-      | "FAILED";
-
-    providerStatus?: string;
-
-    note?: string;
-  }) => {
-    return prisma.shipmentStatusHistory.create({
-      data: {
-        shipmentId:
-          data.shipmentId,
-
-        status:
-          data.status,
-
-        providerStatus:
-          data.providerStatus,
-
-        note:
-          data.note,
-      },
-    });
-  };
+export const createShipmentStatusHistory = async (data: {
+  shipmentId: string;
+  status:
+    | "NOT_CREATED"
+    | "CREATED"
+    | "COURIER_ASSIGNED"
+    | "AWB_GENERATED"
+    | "PICKUP_SCHEDULED"
+    | "PICKED_UP"
+    | "IN_TRANSIT"
+    | "OUT_FOR_DELIVERY"
+    | "DELIVERED"
+    | "NDR"
+    | "RTO"
+    | "RTO_DELIVERED"
+    | "CANCELLED"
+    | "FAILED";
+  providerStatus?: string;
+  note?: string;
+}) => {
+  return prisma.shipmentStatusHistory.create({
+    data: {
+      shipmentId: data.shipmentId,
+      status: data.status,
+      providerStatus: data.providerStatus,
+      note: data.note,
+    },
+  });
+};
 
 // ==========================================
 // UPDATE SHIPMENT + STATUS HISTORY
@@ -366,10 +321,87 @@ export const createShipmentStatusHistory =
 // apart.
 //
 
-export const updateShipmentWithStatusHistory =
-  async (data: {
-    shipmentId: string;
+export const updateShipmentWithStatusHistory = async (data: {
+  shipmentId: string;
+  status:
+    | "NOT_CREATED"
+    | "CREATED"
+    | "COURIER_ASSIGNED"
+    | "AWB_GENERATED"
+    | "PICKUP_SCHEDULED"
+    | "PICKED_UP"
+    | "IN_TRANSIT"
+    | "OUT_FOR_DELIVERY"
+    | "DELIVERED"
+    | "NDR"
+    | "RTO"
+    | "RTO_DELIVERED"
+    | "CANCELLED"
+    | "FAILED";
+  providerStatus?: string;
+  note?: string;
+  shipmentData?: {
+    provider?: "SHIPROCKET" | "SHADOWFAX";
+    environment?: "TEST" | "PRODUCTION";
+    providerOrderId?: string | null;
+    providerShipmentId?: string | null;
+    courierId?: string | null;
+    courierName?: string | null;
+    awbNumber?: string | null;
+    trackingUrl?: string | null;
+    labelUrl?: string | null;
+    lastErrorCode?: string | null;
+    lastErrorMessage?: string | null;
+    bookedAt?: Date | null;
+    pickupAt?: Date | null;
+    pickedUpAt?: Date | null;
+    deliveredAt?: Date | null;
+    cancelledAt?: Date | null;
+  };
+}) => {
+  return prisma.$transaction(async (tx) => {
+    const shipment = await tx.shipment.update({
+      where: {
+        id: data.shipmentId,
+      },
+      data: {
+        status: data.status,
+        providerStatus: data.providerStatus,
+        ...data.shipmentData,
+      },
+      include: shipmentInclude,
+    });
 
+    await tx.shipmentStatusHistory.create({
+      data: {
+        shipmentId: data.shipmentId,
+        status: data.status,
+        providerStatus: data.providerStatus,
+        note: data.note,
+      },
+    });
+
+    return shipment;
+  });
+};
+
+// ==========================================
+// TRANSACTION-FRIENDLY SHIPMENT UPDATE
+// ==========================================
+//
+// Used when shipment + order + webhook event
+// must all be updated inside ONE transaction.
+//
+// The transaction client is supplied by the
+// service layer.
+//
+
+export const updateShipmentWithStatusHistoryTx = async (
+  tx: Parameters<
+    Parameters<typeof prisma.$transaction>[0]
+  >[0],
+  data: {
+    shipmentId: string;
     status:
       | "NOT_CREATED"
       | "CREATED"
@@ -385,194 +417,48 @@ export const updateShipmentWithStatusHistory =
       | "RTO_DELIVERED"
       | "CANCELLED"
       | "FAILED";
-
     providerStatus?: string;
-
     note?: string;
-
     shipmentData?: {
+      provider?: "SHIPROCKET" | "SHADOWFAX";
+      environment?: "TEST" | "PRODUCTION";
       providerOrderId?: string | null;
-
       providerShipmentId?: string | null;
-
       courierId?: string | null;
-
       courierName?: string | null;
-
       awbNumber?: string | null;
-
       trackingUrl?: string | null;
-
       labelUrl?: string | null;
-
       lastErrorCode?: string | null;
-
       lastErrorMessage?: string | null;
-
       bookedAt?: Date | null;
-
       pickupAt?: Date | null;
-
       pickedUpAt?: Date | null;
-
       deliveredAt?: Date | null;
-
       cancelledAt?: Date | null;
     };
-  }) => {
-    return prisma.$transaction(
-      async (tx) => {
-        const shipment =
-          await tx.shipment.update({
-            where: {
-              id: data.shipmentId,
-            },
-
-            data: {
-              status:
-                data.status,
-
-              providerStatus:
-                data.providerStatus,
-
-              ...data.shipmentData,
-            },
-
-            include:
-              shipmentInclude,
-          });
-
-        await tx.shipmentStatusHistory.create({
-          data: {
-            shipmentId:
-              data.shipmentId,
-
-            status:
-              data.status,
-
-            providerStatus:
-              data.providerStatus,
-
-            note:
-              data.note,
-          },
-        });
-
-        return shipment;
-      },
-    );
-  };
-
-// ==========================================
-// TRANSACTION-FRIENDLY SHIPMENT UPDATE
-// ==========================================
-//
-// Used when shipment + order + webhook event
-// must all be updated inside ONE transaction.
-//
-// The transaction client is supplied by the
-// service layer.
-//
-
-export const updateShipmentWithStatusHistoryTx =
-  async (
-    tx: Parameters<
-      typeof prisma.$transaction
-    >[0] extends (
-      arg: infer T,
-    ) => unknown
-      ? T
-      : never,
-
-    data: {
-      shipmentId: string;
-
-      status:
-        | "NOT_CREATED"
-        | "CREATED"
-        | "COURIER_ASSIGNED"
-        | "AWB_GENERATED"
-        | "PICKUP_SCHEDULED"
-        | "PICKED_UP"
-        | "IN_TRANSIT"
-        | "OUT_FOR_DELIVERY"
-        | "DELIVERED"
-        | "NDR"
-        | "RTO"
-        | "RTO_DELIVERED"
-        | "CANCELLED"
-        | "FAILED";
-
-      providerStatus?: string;
-
-      note?: string;
-
-      shipmentData?: {
-        providerOrderId?: string | null;
-
-        providerShipmentId?: string | null;
-
-        courierId?: string | null;
-
-        courierName?: string | null;
-
-        awbNumber?: string | null;
-
-        trackingUrl?: string | null;
-
-        labelUrl?: string | null;
-
-        lastErrorCode?: string | null;
-
-        lastErrorMessage?: string | null;
-
-        bookedAt?: Date | null;
-
-        pickupAt?: Date | null;
-
-        pickedUpAt?: Date | null;
-
-        deliveredAt?: Date | null;
-
-        cancelledAt?: Date | null;
-      };
+  },
+) => {
+  const shipment = await tx.shipment.update({
+    where: {
+      id: data.shipmentId,
     },
-  ) => {
-    const shipment =
-      await tx.shipment.update({
-        where: {
-          id: data.shipmentId,
-        },
+    data: {
+      status: data.status,
+      providerStatus: data.providerStatus,
+      ...data.shipmentData,
+    },
+    include: shipmentInclude,
+  });
 
-        data: {
-          status:
-            data.status,
+  await tx.shipmentStatusHistory.create({
+    data: {
+      shipmentId: data.shipmentId,
+      status: data.status,
+      providerStatus: data.providerStatus,
+      note: data.note,
+    },
+  });
 
-          providerStatus:
-            data.providerStatus,
-
-          ...data.shipmentData,
-        },
-
-        include:
-          shipmentInclude,
-      });
-
-    await tx.shipmentStatusHistory.create({
-      data: {
-        shipmentId:
-          data.shipmentId,
-
-        status:
-          data.status,
-
-        providerStatus:
-          data.providerStatus,
-
-        note:
-          data.note,
-      },
-    });
-
-    return shipment;
-  };
+  return shipment;
+};

@@ -1,13 +1,11 @@
 import { AppError } from "../utils/AppError.js";
-
 import { env } from "../config/env.js";
-
-import {
-  findOrderForPaymentRetry,
-} from "../repositories/orderRepository.js";
+import { findOrderForPaymentRetry } from "../repositories/orderRepository.js";
+import { calculateAutomaticPickupDate } from "./logistics/automaticPickupCalculator.js";
 
 import {
   createShipment,
+  getShipmentAttemptCount,
   findShipmentByOrderId,
   findShipmentByTrackingId,
   updateShipment,
@@ -20,11 +18,15 @@ import {
 
 import type {
   CourierOption,
+  LogisticsProviderName,
+  TrackingResult,
 } from "./logistics/logisticsTypes.js";
 
 import {
   ShiprocketApiError,
 } from "./logistics/shiprocket/shiprocketProductionProvider.js";
+import { ShadowfaxApiError } from "./logistics/shadowfax/shadowfaxProvider.js";
+import { generateShadowfaxCustomLabelPdf } from "./logistics/shadowfax/shadowfaxLabelGenerator.js";
 
 // ==========================================
 // HELPERS
@@ -191,6 +193,10 @@ const callProvider = async <T>(
       rethrowProviderError(error);
     }
 
+    if (error instanceof ShadowfaxApiError) {
+      throw new AppError(error.message, error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 502);
+    }
+
     throw new AppError(
       error instanceof Error
         ? error.message
@@ -224,15 +230,42 @@ const getShiprocketEnvironment =
       : "TEST";
   };
 
+const getShadowfaxTestPincodeOverride = (
+  value: string,
+  label: string,
+) => {
+  const pincode = value.trim();
+
+  if (!pincode) {
+    return undefined;
+  }
+
+  if (!/^\d{6}$/.test(pincode)) {
+    throw new AppError(
+      `Shadowfax TEST ${label} pincode must be a valid 6-digit pincode.`,
+      503,
+    );
+  }
+
+  return pincode;
+};
+
 const getPickupConfiguration = (
   environment: "TEST" | "PRODUCTION",
+  provider: LogisticsProviderName = "SHIPROCKET",
 ) => {
   const pickup = {
     name: env.shiprocketPickupLocation.trim(),
     address: env.shiprocketPickupAddress.trim(),
     city: env.shiprocketPickupCity.trim(),
     state: env.shiprocketPickupState.trim(),
-    pincode: env.shiprocketPickupPincode.trim(),
+    pincode:
+      provider === "SHADOWFAX" && environment === "TEST"
+        ? getShadowfaxTestPincodeOverride(
+            env.shadowfaxTestPickupPincode,
+            "pickup",
+          ) ?? env.shiprocketPickupPincode.trim()
+        : env.shiprocketPickupPincode.trim(),
     country: env.shiprocketPickupCountry.trim(),
     mobile: env.shiprocketPickupMobile.trim(),
     email: env.shiprocketPickupEmail.trim() || undefined,
@@ -268,8 +301,11 @@ const getPickupConfiguration = (
 
 const getOperationalEnvironment = (
   shipmentEnvironment?: "TEST" | "PRODUCTION",
+  provider: LogisticsProviderName = "SHIPROCKET",
 ) => {
-  const runtimeEnvironment = getShiprocketEnvironment();
+  const runtimeEnvironment = provider === "SHADOWFAX"
+    ? env.shadowfaxEnvironment
+    : getShiprocketEnvironment();
 
   if (shipmentEnvironment && shipmentEnvironment !== runtimeEnvironment) {
     throw new AppError(
@@ -298,6 +334,7 @@ const getFailureCode = (error: unknown): string => {
 export const createShipmentForOrder =
   async (
     orderId: string,
+    selectedProvider: LogisticsProviderName,
   ) => {
     // ========================================
     // FIND ORDER
@@ -312,20 +349,6 @@ export const createShipmentForOrder =
       throw new AppError(
         "Order not found.",
         404,
-      );
-    }
-
-    // ========================================
-    // ORDER VALIDATION
-    // ========================================
-
-    if (
-      order.status ===
-      "CANCELLED"
-    ) {
-      throw new AppError(
-        "Cancelled orders cannot be shipped.",
-        409,
       );
     }
 
@@ -358,9 +381,25 @@ export const createShipmentForOrder =
         order.id,
       );
 
+    const retryingCancelledShipment =
+      existingShipment?.status === "CANCELLED";
+
+    // An order cancelled because its previous provider shipment was cancelled
+    // may be retried. A separately cancelled order may not be shipped.
+    if (
+      order.status === "CANCELLED" &&
+      !retryingCancelledShipment
+    ) {
+      throw new AppError(
+        "Cancelled orders cannot be shipped.",
+        409,
+      );
+    }
+
     if (
       existingShipment &&
-      existingShipment.status !== "FAILED"
+      existingShipment.status !== "FAILED" &&
+      existingShipment.status !== "CANCELLED"
     ) {
       return existingShipment;
     }
@@ -375,7 +414,10 @@ export const createShipmentForOrder =
       );
     }
 
-    if (existingShipment?.providerOrderId) {
+    if (
+      existingShipment?.providerOrderId &&
+      !retryingCancelledShipment
+    ) {
       // A provider identity means a retry must continue from that shipment,
       // never create another provider order.
       return existingShipment;
@@ -411,37 +453,92 @@ export const createShipmentForOrder =
     // LOGISTICS ENVIRONMENT & PICKUP CONFIG
     // ========================================
 
-    let localShipment = existingShipment;
+    let localShipment = retryingCancelledShipment
+      ? null
+      : existingShipment;
+
+    let providerOrderReference = order.orderNumber;
 
     if (!localShipment) {
-      localShipment = await createShipment({
-        orderId: order.id,
-        provider: "SHIPROCKET",
-        environment:
-          env.shiprocketEnvironment === "PRODUCTION"
-            ? "PRODUCTION"
-            : "TEST",
-        status: "NOT_CREATED",
-        providerStatus: "PENDING_CREATE",
-      });
+      try {
+        localShipment = await createShipment({
+          orderId: order.id,
+          provider: selectedProvider,
+          environment: selectedProvider === "SHADOWFAX"
+            ? env.shadowfaxEnvironment
+            : env.shiprocketEnvironment === "PRODUCTION" ? "PRODUCTION" : "TEST",
+          status: "NOT_CREATED",
+          providerStatus: "PENDING_CREATE",
+        });
+      } catch (error) {
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "P2002"
+        ) {
+          const currentShipment = await findShipmentByOrderId(order.id);
+
+          if (currentShipment && currentShipment.status !== "CANCELLED") {
+            return currentShipment;
+          }
+
+          throw new AppError(
+            "A replacement shipment could not be started because the shipment database still permits only one shipment per order. Apply the shipment retry migration and try again.",
+            409,
+          );
+        }
+
+        throw error;
+      }
+
+      if (retryingCancelledShipment) {
+        const attemptNumber = await getShipmentAttemptCount(order.id);
+        providerOrderReference = `${order.orderNumber}-R${attemptNumber}`;
+      }
     }
 
-    let logisticsEnvironment: "TEST" | "PRODUCTION";
+    if (providerOrderReference.length > 20) {
+      const retryMatch = providerOrderReference.match(/-R\d+$/);
+      const retrySuffix = retryMatch ? retryMatch[0] : "";
+      const maxBaseLen = 20 - retrySuffix.length;
+      const clean = order.orderNumber.replace(/[^A-Za-z0-9]/g, "");
+      const uniqueTail = clean.slice(-(maxBaseLen - 3));
+      providerOrderReference = `DF-${uniqueTail}${retrySuffix}`;
+    }
+
+
+    let logisticsEnvironment: "TEST" | "PRODUCTION" =
+      selectedProvider === "SHADOWFAX"
+        ? env.shadowfaxEnvironment
+        : env.shiprocketEnvironment === "PRODUCTION"
+        ? "PRODUCTION"
+        : "TEST";
     let pickup: ReturnType<typeof getPickupConfiguration>["pickup"];
 
     try {
-      logisticsEnvironment = getShiprocketEnvironment();
-      ({ pickup } = getPickupConfiguration(logisticsEnvironment));
+      logisticsEnvironment =
+        selectedProvider === "SHADOWFAX"
+          ? env.shadowfaxEnvironment
+          : getShiprocketEnvironment();
+      ({ pickup } = getPickupConfiguration(
+        logisticsEnvironment,
+        selectedProvider,
+      ));
     } catch (error) {
+
       await updateShipmentWithStatusHistory({
         shipmentId: localShipment.id,
         status: "FAILED",
         providerStatus: "CREATE_ORDER_BLOCKED",
         note: "Shipment creation blocked before provider API call.",
         shipmentData: {
+          provider: selectedProvider,
+          environment: logisticsEnvironment,
           lastErrorCode: "CREATE_ORDER_BLOCKED",
           lastErrorMessage: error instanceof Error ? error.message : "Shipment creation was blocked.",
         },
+
       });
       throw error;
     }
@@ -521,8 +618,16 @@ export const createShipmentForOrder =
       );
     }
 
+    const deliveryPincode =
+      selectedProvider === "SHADOWFAX" && logisticsEnvironment === "TEST"
+        ? getShadowfaxTestPincodeOverride(
+            env.shadowfaxTestDeliveryPincode,
+            "delivery",
+          ) ?? order.address.pinCode
+        : order.address.pinCode;
+
     const provider = getLogisticsProvider(
-      "SHIPROCKET",
+      selectedProvider,
       logisticsEnvironment,
     );
     // ========================================
@@ -535,7 +640,7 @@ export const createShipmentForOrder =
       providerResult =
         await provider.createOrder({
         orderId:
-          order.orderNumber,
+          providerOrderReference,
 
         sellerId:
           "DIVYASFOOD",
@@ -556,6 +661,10 @@ export const createShipmentForOrder =
 
         pickup: {
           ...pickup,
+          uniqueCode:
+            selectedProvider === "SHADOWFAX"
+              ? env.shadowfaxPickupUniqueCode
+              : undefined,
         },
 
         // ======================================
@@ -568,11 +677,17 @@ export const createShipmentForOrder =
 
           address: [
             order.address.addressLine1,
+          ]
+            .filter(Boolean)
+            .join(", "),
+
+          addressLine2: [
             order.address.addressLine2,
             order.address.landmark,
           ]
             .filter(Boolean)
-            .join(", "),
+            .join(", ") ||
+            undefined,
 
           city:
             order.address.city,
@@ -581,7 +696,7 @@ export const createShipmentForOrder =
             order.address.state,
 
           pincode:
-            order.address.pinCode,
+            deliveryPincode,
 
           country:
             "India",
@@ -666,6 +781,8 @@ export const createShipmentForOrder =
         providerStatus: "CREATE_ORDER_FAILED",
         note: "Shipment creation failed. Retry is available unless the provider outcome is unknown.",
         shipmentData: {
+          provider: selectedProvider,
+          environment: logisticsEnvironment,
           lastErrorCode: getFailureCode(error),
           lastErrorMessage: error instanceof Error ? error.message : "Unknown logistics error",
         },
@@ -680,6 +797,18 @@ export const createShipmentForOrder =
         throw new AppError(
           error.message,
           statusCode,
+        );
+      }
+
+      if (error instanceof ShadowfaxApiError) {
+        // Preserve the provider's actionable validation/authentication message
+        // while translating it into the application's operational error type.
+        // Raw provider errors otherwise fall through to Express as HTTP 500.
+        throw new AppError(
+          error.message,
+          error.statusCode >= 400 && error.statusCode < 500
+            ? error.statusCode
+            : 502,
         );
       }
 
@@ -710,7 +839,7 @@ export const createShipmentForOrder =
 
     if (
       logisticsEnvironment === "PRODUCTION" &&
-      (!providerResult.providerShipmentId || !/^\d+$/.test(providerResult.providerShipmentId))
+      selectedProvider === "SHIPROCKET" && (!providerResult.providerShipmentId || !/^\d+$/.test(providerResult.providerShipmentId))
     ) {
       await updateShipmentWithStatusHistory({
         shipmentId: localShipment.id,
@@ -718,6 +847,8 @@ export const createShipmentForOrder =
         providerStatus: "CREATE_ORDER_FAILED",
         note: "Shiprocket returned an invalid shipment ID; courier assignment was not attempted.",
         shipmentData: {
+          provider: selectedProvider,
+          environment: logisticsEnvironment,
           lastErrorCode: "CREATE_ORDER_FAILED",
           lastErrorMessage: "Shiprocket returned an invalid shipment ID. Courier assignment was not attempted.",
         },
@@ -742,20 +873,34 @@ export const createShipmentForOrder =
     // CREATE LOCAL SHIPMENT
     // ========================================
 
+    const shadowfaxCreatedProviderStatus =
+      logisticsEnvironment === "TEST"
+        ? "TEST_AWB_GENERATED"
+        : "AWB_GENERATED";
+
     await updateShipmentWithStatusHistory({
         shipmentId: localShipment.id,
-        status: "CREATED",
-        providerStatus: createdProviderStatus,
-        note: logisticsEnvironment === "TEST"
-          ? "Shipment order created successfully in Shiprocket test environment."
-          : "Shipment order created successfully in Shiprocket production environment.",
+        status: selectedProvider === "SHADOWFAX" ? "AWB_GENERATED" : "CREATED",
+        providerStatus: selectedProvider === "SHADOWFAX" ? shadowfaxCreatedProviderStatus : createdProviderStatus,
+        note: selectedProvider === "SHADOWFAX"
+          ? logisticsEnvironment === "TEST"
+            ? "Shipment order and AWB created successfully in Shadowfax staging environment."
+            : "Shipment order and AWB created successfully in Shadowfax production environment."
+          : logisticsEnvironment === "TEST"
+            ? "Shipment order created successfully in Shiprocket test environment."
+            : "Shipment order created successfully in Shiprocket production environment.",
         shipmentData: {
+          provider: selectedProvider,
+          environment: logisticsEnvironment,
           providerOrderId: providerResult.providerOrderId,
           providerShipmentId: providerResult.providerShipmentId ?? null,
+          awbNumber: providerResult.awbNumber ?? null,
+          trackingUrl: providerResult.trackingUrl ?? null,
           lastErrorCode: null,
           lastErrorMessage: null,
         },
       });
+
 
     // ========================================
     // STATUS HISTORY
@@ -838,6 +983,7 @@ export const refreshShipmentTracking = async (
 
   const logisticsEnvironment = getOperationalEnvironment(
     shipment.environment,
+    shipment.provider,
   );
 
   const provider = getLogisticsProvider(
@@ -878,16 +1024,21 @@ export const getLiveShipmentTrackingForCustomer = async (
     return null;
   }
 
-  const logisticsEnvironment = getOperationalEnvironment(shipment.environment);
+  const logisticsEnvironment = getOperationalEnvironment(shipment.environment, shipment.provider);
   const provider = getLogisticsProvider(shipment.provider, logisticsEnvironment);
-
-  return callProvider(() =>
+  const result = (await callProvider(() =>
     provider.getTracking({
       awbNumber: shipment.awbNumber ?? undefined,
       providerShipmentId: shipment.providerShipmentId ?? undefined,
       providerOrderId: shipment.providerOrderId ?? undefined,
     }),
-  );
+  )) as TrackingResult;
+
+  if (result && !result.trackingUrl && shipment.provider === "SHADOWFAX" && shipment.awbNumber) {
+    result.trackingUrl = `https://tracker.shadowfax.in/#/track?awb=${encodeURIComponent(shipment.awbNumber)}`;
+  }
+
+  return result;
 };
 
 // ==========================================
@@ -1013,10 +1164,11 @@ export const getShipmentCourierOptions =
 
     const logisticsEnvironment = getOperationalEnvironment(
       shipment.environment,
+      shipment.provider,
     );
 
     const { pickup } =
-      getPickupConfiguration(logisticsEnvironment);
+      getPickupConfiguration(logisticsEnvironment, shipment.provider);
 
     // ========================================
     // PROVIDER
@@ -1038,7 +1190,12 @@ export const getShipmentCourierOptions =
           pickup.pincode,
 
         deliveryPincode:
-          order.address.pinCode,
+          shipment.provider === "SHADOWFAX" && logisticsEnvironment === "TEST"
+            ? getShadowfaxTestPincodeOverride(
+                env.shadowfaxTestDeliveryPincode,
+                "delivery",
+              ) ?? order.address.pinCode
+            : order.address.pinCode,
 
         weightKg:
           totalWeightKg,
@@ -1049,7 +1206,6 @@ export const getShipmentCourierOptions =
           orderAmount,
 
         codAmount:
-
           codAmount,
 
         ...getOrderDimensions(order.items),
@@ -1175,6 +1331,7 @@ export const assignShipmentCourier =
 
     const logisticsEnvironment = getOperationalEnvironment(
       shipment.environment,
+      shipment.provider,
     );
 
     const provider =
@@ -1240,11 +1397,9 @@ export const assignShipmentCourier =
         providerStatus:
           awbProviderStatus,
 
-        note:
-          `Courier assigned: ${
-            result.courierName ??
-            normalizedCourierId
-          }. AWB generated successfully.`,
+        note: `Courier assigned: ${
+          result.courierName ?? normalizedCourierId
+        }. AWB generated successfully.`,
 
         shipmentData: {
           courierId:
@@ -1262,6 +1417,52 @@ export const assignShipmentCourier =
         },
       });
 
+    let finalShipment = updatedShipment;
+
+    // ========================================
+    // AUTOMATIC PICKUP SCHEDULING (SHIPROCKET)
+    // ========================================
+
+    if (shipment.provider === "SHIPROCKET" && result.awbNumber) {
+      try {
+        const targetPickupDate = calculateAutomaticPickupDate(order.createdAt);
+        const finalProviderShipmentId =
+          result.providerShipmentId ?? shipment.providerShipmentId;
+
+        const pickupResult = await callProvider(() =>
+          provider.schedulePickup({
+            providerShipmentId: finalProviderShipmentId,
+            awbNumber: result.awbNumber!,
+            pickupDate: targetPickupDate,
+          })
+        );
+
+        if (pickupResult.success && pickupResult.pickupScheduled) {
+          const actualPickupDateStr = pickupResult.pickupDate || targetPickupDate;
+          const pickupAt = new Date(`${actualPickupDateStr}T09:00:00+05:30`);
+          const pickupProviderStatus =
+            logisticsEnvironment === "TEST"
+              ? "TEST_PICKUP_SCHEDULED"
+              : "PICKUP_SCHEDULED";
+
+          finalShipment = await updateShipmentWithStatusHistory({
+            shipmentId: shipment.id,
+            status: "PICKUP_SCHEDULED",
+            providerStatus: pickupProviderStatus,
+            note: `Pickup automatically scheduled for ${actualPickupDateStr}.`,
+            shipmentData: {
+              pickupAt,
+            },
+          });
+        }
+      } catch (pickupError) {
+        console.error(
+          "Automatic pickup scheduling failed during courier assignment:",
+          pickupError instanceof Error ? pickupError.message : pickupError,
+        );
+      }
+    }
+
     try {
       return await refreshShipmentTracking(order.id);
     } catch (error) {
@@ -1273,7 +1474,7 @@ export const assignShipmentCourier =
       );
     }
 
-    return updatedShipment;
+    return finalShipment;
   };
 
 // ==========================================
@@ -1309,8 +1510,7 @@ export const generateShipmentLabel =
     }
 
     if (
-      shipment.status !==
-      "AWB_GENERATED"
+      !["AWB_GENERATED", "PICKUP_SCHEDULED"].includes(shipment.status)
     ) {
       throw new AppError(
         "Label can only be generated after AWB generation.",
@@ -1342,6 +1542,7 @@ export const generateShipmentLabel =
 
     const logisticsEnvironment = getOperationalEnvironment(
       shipment.environment,
+      shipment.provider,
     );
 
     const provider =
@@ -1387,7 +1588,7 @@ export const generateShipmentLabel =
           shipment.id,
 
         status:
-          "AWB_GENERATED",
+          shipment.status,
 
         providerStatus:
           labelProviderStatus,
@@ -1401,7 +1602,10 @@ export const generateShipmentLabel =
         },
       });
 
-    return updatedShipment;
+    return {
+      shipment: updatedShipment,
+      labelUrl: result.labelUrl,
+    };
   };
 
 // ==========================================
@@ -1411,7 +1615,7 @@ export const generateShipmentLabel =
 export const scheduleShipmentPickup =
   async (
     orderId: string,
-    pickupDate?: string,
+    _pickupDate?: string,
   ) => {
     const order =
       await findOrderForPaymentRetry(
@@ -1435,6 +1639,11 @@ export const scheduleShipmentPickup =
         "Shipment has not been created for this order.",
         409,
       );
+    }
+
+    // Idempotency: if pickup is already scheduled, return current shipment directly
+    if (shipment.status === "PICKUP_SCHEDULED") {
+      return shipment;
     }
 
     if (
@@ -1471,6 +1680,7 @@ export const scheduleShipmentPickup =
 
     const logisticsEnvironment = getOperationalEnvironment(
       shipment.environment,
+      shipment.provider,
     );
 
     const provider =
@@ -1478,6 +1688,8 @@ export const scheduleShipmentPickup =
         shipment.provider,
         logisticsEnvironment,
       );
+
+    const targetPickupDate = calculateAutomaticPickupDate(order.createdAt);
 
     const result =
       await callProvider(() =>
@@ -1488,59 +1700,35 @@ export const scheduleShipmentPickup =
           awbNumber:
             awbNumber,
 
-          pickupDate,
+          pickupDate: targetPickupDate,
         }),
       );
 
     if (!result.success) {
-      throw new AppError(
-        "Unable to schedule shipment pickup.",
-        502,
-      );
+      throw new AppError("Unable to schedule shipment pickup.", 502);
     }
 
-    if (
-      !result.pickupScheduled
-    ) {
-      throw new AppError(
-        "Pickup was not scheduled by the logistics provider.",
-        502,
-      );
+    if (!result.pickupScheduled) {
+      throw new AppError("Pickup was not scheduled by the logistics provider.", 502);
     }
 
-    const pickupAt =
-      result.pickupDate
-        ? new Date(
-            `${result.pickupDate}T09:00:00`,
-          )
-        : new Date();
+    const actualPickupDateStr = result.pickupDate || targetPickupDate;
+    const pickupAt = new Date(`${actualPickupDateStr}T09:00:00+05:30`);
 
     const pickupProviderStatus =
-      logisticsEnvironment ===
-      "TEST"
+      logisticsEnvironment === "TEST"
         ? "TEST_PICKUP_SCHEDULED"
         : "PICKUP_SCHEDULED";
 
-    const updatedShipment =
-      await updateShipmentWithStatusHistory({
-        shipmentId:
-          shipment.id,
-
-        status:
-          "PICKUP_SCHEDULED",
-
-        providerStatus:
-          pickupProviderStatus,
-
-        note:
-          result.pickupDate
-            ? `Pickup scheduled for ${result.pickupDate}.`
-            : "Pickup scheduled successfully.",
-
-        shipmentData: {
-          pickupAt,
-        },
-      });
+    const updatedShipment = await updateShipmentWithStatusHistory({
+      shipmentId: shipment.id,
+      status: "PICKUP_SCHEDULED",
+      providerStatus: pickupProviderStatus,
+      note: `Pickup scheduled for ${actualPickupDateStr}.`,
+      shipmentData: {
+        pickupAt,
+      },
+    });
 
     return updatedShipment;
   };
@@ -1562,28 +1750,20 @@ export const cancelShipment = async (
   const shipment = await findShipmentByOrderId(order.id);
 
   if (!shipment) {
-    throw new AppError(
-      "Shipment has not been created for this order.",
-      409,
-    );
+    throw new AppError("Shipment has not been created for this order.", 409);
   }
 
   if (["DELIVERED", "CANCELLED", "RTO", "RTO_DELIVERED"].includes(shipment.status)) {
-    throw new AppError(
-      `Shipment cannot be cancelled while it is ${shipment.status}.`,
-      409,
-    );
+    throw new AppError(`Shipment cannot be cancelled while it is ${shipment.status}.`, 409);
   }
 
   if (!shipment.awbNumber) {
-    throw new AppError(
-      "Shipment cannot be cancelled before an AWB is generated.",
-      409,
-    );
+    throw new AppError("Shipment cannot be cancelled before an AWB is generated.", 409);
   }
 
   const logisticsEnvironment = getOperationalEnvironment(
     shipment.environment,
+    shipment.provider,
   );
 
   const provider = getLogisticsProvider(
@@ -1593,8 +1773,7 @@ export const cancelShipment = async (
 
   const result = await callProvider(() =>
     provider.cancelShipment({
-      providerShipmentId:
-        shipment.providerShipmentId ?? undefined,
+      providerShipmentId: shipment.providerShipmentId ?? undefined,
       awbNumber: shipment.awbNumber ?? undefined,
       providerOrderId: shipment.providerOrderId ?? undefined,
       reason,
@@ -1602,25 +1781,105 @@ export const cancelShipment = async (
   );
 
   if (!result.success || !result.cancelled) {
-    throw new AppError(
-      "Shipment cancellation was not confirmed by the logistics provider.",
-      502,
-    );
+    throw new AppError("Shipment cancellation was not confirmed by the logistics provider.", 502);
   }
 
   return updateShipmentWithStatusHistory({
     shipmentId: shipment.id,
     status: "CANCELLED",
-    providerStatus:
-      logisticsEnvironment === "TEST"
-        ? "TEST_CANCELLED"
-        : "CANCELLED",
-    note: reason
-      ? `Shipment cancelled: ${reason}`
-      : "Shipment cancelled successfully.",
+    providerStatus: logisticsEnvironment === "TEST" ? "TEST_CANCELLED" : "CANCELLED",
+    note: reason ? `Shipment cancelled: ${reason}` : "Shipment cancelled successfully.",
     shipmentData: {
       cancelledAt: new Date(),
     },
   });
+};
+
+// ==========================================
+// GENERATE SHADOWFAX CUSTOM LABEL (PDF)
+// ==========================================
+
+export const generateShadowfaxCustomLabelService = async (
+  orderId: string,
+): Promise<{ pdfBuffer: Buffer; awbNumber: string }> => {
+  const order = await findOrderForPaymentRetry(orderId);
+
+  if (!order) {
+    throw new AppError("Order not found.", 404);
+  }
+
+  const shipment = await findShipmentByOrderId(order.id);
+
+  if (!shipment) {
+    throw new AppError("Shipment has not been created for this order.", 409);
+  }
+
+  if (shipment.status === "CANCELLED") {
+    throw new AppError("A custom label cannot be generated for a cancelled shipment.", 409);
+  }
+
+  if (shipment.provider !== "SHADOWFAX") {
+    throw new AppError("Custom PDF label generation is only supported for Shadowfax shipments.", 400);
+  }
+
+  if (!shipment.awbNumber) {
+    throw new AppError("AWB number is missing for this Shadowfax shipment.", 409);
+  }
+
+  if (!order.address) {
+    throw new AppError("Order delivery address is missing.", 409);
+  }
+
+  const sellerAddress = [
+    env.shiprocketPickupAddress.trim(),
+    env.shiprocketPickupCity.trim(),
+    env.shiprocketPickupState.trim(),
+  ]
+    .filter(Boolean)
+    .join(", ") || "Plotno.39/A SHANTINAGAR SIDDHI HONDA SHOWROOM CHITRA BHAVNAGAR";
+
+  const returnAddress = [
+    env.shiprocketPickupAddress.trim(),
+    env.shiprocketPickupCity.trim(),
+    `${env.shiprocketPickupState.trim()}- ${env.shiprocketPickupPincode.trim() || "364004"}`,
+  ]
+    .filter(Boolean)
+    .join(", ") || "Plotno.39/A SHANTINAGAR SIDDHI HONDA SHOWROOM CHITRA BHAVNAGAR, Bhavnagar- 364004";
+
+  const items = order.items.map((item) => ({
+    skuId: item.product.slug ? `${item.product.slug}-${item.packId}` : String(item.packId),
+    skuName: `${item.productName} - ${item.packName}`,
+    quantity: item.quantity,
+  }));
+
+  const labelData = {
+    orderNumber: order.orderNumber,
+    trackingId: order.trackingId,
+    paymentMode: (order.payment?.method === "COD" ? "COD" : "PREPAID") as "COD" | "PREPAID",
+    grandTotal: Number(order.grandTotal),
+    sellerName: env.shiprocketPickupLocation.trim() || "divya's_food",
+    sellerGstin: env.shadowfaxSellerGstin.trim() || "24BTVPJ5701J1ZE",
+    sellerAddress,
+    customerName: order.address.fullName,
+    customerPhone: order.address.phone,
+    customerAddressLine1: order.address.addressLine1,
+    customerAddressLine2: order.address.addressLine2 ?? undefined,
+    customerLandmark: order.address.landmark ?? undefined,
+    customerCity: order.address.city,
+    customerState: order.address.state,
+    customerPinCode: order.address.pinCode,
+    awbNumber: shipment.awbNumber,
+    providerOrderId: shipment.providerOrderId ?? order.orderNumber,
+    trackingUrl: shipment.trackingUrl ?? `${env.frontendUrl}/track-order?trackingId=${order.trackingId}`,
+    returnAddress,
+    items,
+  };
+
+  const pdfBuffer = await generateShadowfaxCustomLabelPdf(labelData);
+
+  return {
+    pdfBuffer,
+    awbNumber: shipment.awbNumber,
+  };
 };
 

@@ -31,7 +31,15 @@ import { validateBody } from "../middleware/validate.js";
 import {
   createProductSchema,
   updateProductSchema,
+  createProductPackSchema,
+  updateProductPackSchema,
 } from "../validators/adminProductSchemas.js";
+import {
+  createProductImageUploadSchema,
+  confirmProductImageUploadSchema,
+  reorderProductImagesSchema,
+  updateProductImageSchema,
+} from "../validators/adminProductImageSchemas.js";
 
 const router = Router();
 
@@ -92,12 +100,14 @@ router.patch(
 router.post(
   "/products/:productId/packs",
   requireAdmin,
+  validateBody(createProductPackSchema),
   createAdminProductPackController,
 );
 
 router.patch(
   "/products/:productId/packs/:packId",
   requireAdmin,
+  validateBody(updateProductPackSchema),
   updateAdminProductPackController,
 );
 
@@ -114,24 +124,28 @@ router.delete(
 router.post(
   "/products/:productId/images/upload",
   requireAdmin,
+  validateBody(createProductImageUploadSchema),
   createProductImageUploadController,
 );
 
 router.post(
   "/products/:productId/images/confirm",
   requireAdmin,
+  validateBody(confirmProductImageUploadSchema),
   confirmProductImageUploadController,
 );
 
 router.patch(
   "/products/:productId/images/reorder",
   requireAdmin,
+  validateBody(reorderProductImagesSchema),
   reorderProductImagesController,
 );
 
 router.patch(
   "/products/:productId/images/:imageId",
   requireAdmin,
+  validateBody(updateProductImageSchema),
   updateProductImageController,
 );
 
@@ -142,3 +156,4 @@ router.delete(
 );
 
 export default router;
+

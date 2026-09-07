@@ -2,6 +2,8 @@ import type {
   Request,
   Response,
 } from "express";
+import { AppError } from "../utils/AppError.js";
+import { env } from "../config/env.js";
 
 import {
   findAdminOrders,
@@ -15,11 +17,8 @@ import {
   generateShipmentLabel,
   scheduleShipmentPickup,
   cancelShipment,
+  generateShadowfaxCustomLabelService,
 } from "../services/shipmentService.js";
-
-import { AppError } from "../utils/AppError.js";
-
-import { env } from "../config/env.js";
 
 // ==========================================
 // GET ADMIN ORDERS
@@ -127,8 +126,11 @@ export const createAdminShipmentController =
       );
     }
 
-    const shipment =
-      await createShipmentForOrder(orderId);
+    const provider = req.body?.provider;
+    if (provider !== "SHIPROCKET" && provider !== "SHADOWFAX") {
+      throw new AppError("Unsupported logistics provider.", 400);
+    }
+    const shipment = await createShipmentForOrder(orderId, provider);
 
     return res.status(201).json({
       success: true,
@@ -264,7 +266,7 @@ export const generateAdminShipmentLabelController =
       success: true,
       message:
         "Shipment label generated successfully.",
-      data: shipment,
+      data: shipment.shipment,
     });
   };
 
@@ -272,61 +274,42 @@ export const generateAdminShipmentLabelController =
 // SCHEDULE SHIPMENT PICKUP
 // ==========================================
 
-export const scheduleAdminShipmentPickupController =
-  async (
-    req: Request,
-    res: Response,
-  ) => {
-    const orderIdFromParams =
-      req.params.orderId;
+export const scheduleAdminShipmentPickupController = async (
+  req: Request,
+  res: Response,
+) => {
+  const orderIdFromParams = req.params.orderId;
+  const orderId = Array.isArray(orderIdFromParams)
+    ? orderIdFromParams[0]
+    : orderIdFromParams;
 
-    const orderId = Array.isArray(
-      orderIdFromParams,
-    )
-      ? orderIdFromParams[0]
-      : orderIdFromParams;
+  if (!orderId) {
+    throw new AppError("Order ID is required.", 400);
+  }
 
-    if (!orderId) {
-      throw new AppError(
-        "Order ID is required.",
-        400,
-      );
-    }
+  const pickupDate = req.body?.pickupDate;
 
-    const pickupDate =
-      req.body?.pickupDate;
+  if (pickupDate !== undefined && typeof pickupDate !== "string") {
+    throw new AppError("Pickup date must be a string.", 400);
+  }
 
-    if (
-      pickupDate !== undefined &&
-      typeof pickupDate !== "string"
-    ) {
-      throw new AppError(
-        "Pickup date must be a string.",
-        400,
-      );
-    }
+  const shipment = await scheduleShipmentPickup(orderId, pickupDate);
 
-    const shipment =
-      await scheduleShipmentPickup(
-        orderId,
-        pickupDate,
-      );
-
-    return res.status(200).json({
-      success: true,
-      message:
-        "Shipment pickup scheduled successfully.",
-      data: shipment,
-    });
-  };
+  return res.status(200).json({
+    success: true,
+    message: "Shipment pickup scheduled successfully.",
+    data: shipment,
+  });
+};
 
 export const cancelAdminShipmentController = async (
   req: Request,
   res: Response,
 ) => {
-  const orderId = Array.isArray(req.params.orderId)
-    ? req.params.orderId[0]
-    : req.params.orderId;
+  const orderIdFromParams = req.params.orderId;
+  const orderId = Array.isArray(orderIdFromParams)
+    ? orderIdFromParams[0]
+    : orderIdFromParams;
 
   if (!orderId) {
     throw new AppError("Order ID is required.", 400);
@@ -345,4 +328,25 @@ export const cancelAdminShipmentController = async (
     message: "Shipment cancelled successfully.",
     data: shipment,
   });
+};
+
+export const generateShadowfaxCustomLabelController = async (
+  req: Request,
+  res: Response,
+) => {
+  const orderIdFromParams = req.params.orderId;
+  const orderId = Array.isArray(orderIdFromParams)
+    ? orderIdFromParams[0]
+    : orderIdFromParams;
+
+  if (!orderId) {
+    throw new AppError("Order ID is required.", 400);
+  }
+
+  const { pdfBuffer, awbNumber } = await generateShadowfaxCustomLabelService(orderId);
+
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `inline; filename="shadowfax-label-${awbNumber}.pdf"`);
+  res.setHeader("Content-Length", pdfBuffer.length);
+  return res.status(200).send(pdfBuffer);
 };

@@ -6,7 +6,6 @@ import type {
 
 import {
   createRazorpayOrder,
-  createRazorpayRefund,
   processRazorpayWebhook,
   verifyRazorpayPayment,
 } from "../services/paymentService.js";
@@ -61,38 +60,6 @@ export const verifyPaymentController =
     }
   };
 
-// ==========================================
-// CREATE RAZORPAY REFUND
-// ==========================================
-
-export const createRefundController =
-  async (
-    req: Request,
-    res: Response,
-    next: NextFunction,
-  ) => {
-    try {
-      const refund =
-        await createRazorpayRefund({
-          orderId:
-            req.body.orderId,
-
-          reason:
-            req.body.reason,
-        });
-
-      res.status(201).json({
-        success: true,
-
-        message:
-          "Refund initiated successfully.",
-
-        data: refund,
-      });
-    } catch (error) {
-      next(error);
-    }
-  };
 
 // ==========================================
 // RAZORPAY WEBHOOK

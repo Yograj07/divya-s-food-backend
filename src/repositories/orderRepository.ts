@@ -299,9 +299,14 @@ export const createOrder = async (data: {
 export const findOrderConfirmationById = async (
   orderId: string,
 ) => {
-  return prisma.order.findUnique({
+  const query = orderId.trim();
+
+  return prisma.order.findFirst({
     where: {
-      id: orderId,
+      OR: [
+        { id: query },
+        { trackingId: query },
+      ],
     },
 
     include: {
@@ -353,6 +358,8 @@ export const findOrdersForTracking = async (
 
       items: true,
 
+      payment: true,
+
       statusHistory: {
         orderBy: {
           createdAt: "asc",
@@ -363,8 +370,11 @@ export const findOrdersForTracking = async (
     orderBy: {
       createdAt: "desc",
     },
+
+    take: 10,
   });
 };
+
 // ==========================================
 // UPDATE ORDER STATUS + STATUS HISTORY
 // ==========================================

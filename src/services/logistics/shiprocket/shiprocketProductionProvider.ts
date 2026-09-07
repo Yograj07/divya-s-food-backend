@@ -77,6 +77,12 @@ export class ShiprocketProductionProvider
 
   private tokenExpiresAt = 0;
 
+  private authPromise: Promise<string> | null = null;
+
+  private authBlockedUntil = 0;
+
+  private authBlockErrorMessage: string | null = null;
+
   // ========================================
   // VALIDATE CREDENTIALS
   // ========================================
@@ -111,79 +117,107 @@ export class ShiprocketProductionProvider
       return this.accessToken;
     }
 
-    const response = await this.fetchWithTimeout(
-      `${SHIPROCKET_BASE_URL}/auth/login`,
-      {
-        method: "POST",
-
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-
-        body: JSON.stringify({
-          email:
-            env.shiprocketApiEmail.trim(),
-
-          password:
-            env.shiprocketApiPassword,
-        }),
-      },
-    );
-
-    const responseText =
-      await response.text();
-
-    let data: unknown;
-
-    try {
-      data = JSON.parse(
-        responseText,
-      );
-    } catch {
-      throw new Error(
-        `Shiprocket authentication returned invalid JSON. HTTP ${response.status}.`,
-      );
+    if (now < this.authBlockedUntil && this.authBlockErrorMessage) {
+      throw new Error(this.authBlockErrorMessage);
     }
 
-    const responseObject =
-      this.getRecord(data);
+    if (this.authPromise) {
+      return this.authPromise;
+    }
 
-    const token =
-      this.readValueAsString(
-        responseObject,
-        "token",
-      );
+    this.authPromise = (async () => {
+      try {
+        const response = await this.fetchWithTimeout(
+          `${SHIPROCKET_BASE_URL}/auth/login`,
+          {
+            method: "POST",
 
-    if (
-      !response.ok ||
-      !token
-    ) {
-      const message =
-        this.extractErrorMessage(
-          data,
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+
+            body: JSON.stringify({
+              email:
+                env.shiprocketApiEmail.trim(),
+
+              password:
+                env.shiprocketApiPassword,
+            }),
+          },
         );
 
-      throw new Error(
-        message
-          ? `Shiprocket authentication failed. HTTP ${response.status}: ${message}`
-          : `Shiprocket authentication failed. HTTP ${response.status}.`,
-      );
-    }
+        const responseText =
+          await response.text();
 
-    this.accessToken = token;
+        let data: unknown;
 
-    // Shiprocket documents the token as valid
-    // for 10 days. Refresh slightly earlier.
-    this.tokenExpiresAt =
-      now +
-      9 *
-        24 *
-        60 *
-        60 *
-        1000;
+        try {
+          data = JSON.parse(
+            responseText,
+          );
+        } catch {
+          throw new Error(
+            `Shiprocket authentication returned invalid JSON. HTTP ${response.status}.`,
+          );
+        }
 
-    return token;
+        const responseObject =
+          this.getRecord(data);
+
+        const token =
+          this.readValueAsString(
+            responseObject,
+            "token",
+          );
+
+        if (
+          !response.ok ||
+          !token
+        ) {
+          const message =
+            this.extractErrorMessage(
+              data,
+            );
+
+          const formattedError = message
+            ? `Shiprocket authentication failed. HTTP ${response.status}: ${message}`
+            : `Shiprocket authentication failed. HTTP ${response.status}.`;
+
+          if (
+            response.status === 403 ||
+            message?.toLowerCase().includes("blocked") ||
+            message?.toLowerCase().includes("too many")
+          ) {
+            // Apply a 60-second cooldown so we don't bombard Shiprocket while account is temporarily blocked
+            this.authBlockedUntil = Date.now() + 60_000;
+            this.authBlockErrorMessage = formattedError;
+          }
+
+          throw new Error(formattedError);
+        }
+
+        this.accessToken = token;
+        this.authBlockedUntil = 0;
+        this.authBlockErrorMessage = null;
+
+        // Shiprocket documents the token as valid
+        // for 10 days. Refresh slightly earlier.
+        this.tokenExpiresAt =
+          now +
+          9 *
+            24 *
+            60 *
+            60 *
+            1000;
+
+        return token;
+      } finally {
+        this.authPromise = null;
+      }
+    })();
+
+    return this.authPromise;
   }
 
   // ========================================
@@ -243,6 +277,12 @@ export class ShiprocketProductionProvider
     }
 
     if (!response.ok) {
+      if (response.status === 401) {
+        // Cached token has expired or been revoked on Shiprocket's end
+        this.accessToken = null;
+        this.tokenExpiresAt = 0;
+      }
+
       const apiMessage =
         this.extractErrorMessage(
           data,
@@ -1145,33 +1185,84 @@ export class ShiprocketProductionProvider
       ];
     }
 
-    const response =
-      await this.request<ShiprocketApiResponse>(
-        "/courier/generate/pickup",
-        {
-          method: "POST",
+    try {
+      const response =
+        await this.request<ShiprocketApiResponse>(
+          "/courier/generate/pickup",
+          {
+            method: "POST",
 
-          body,
-        },
-      );
+            body,
+          },
+        );
 
-    const pickupDate =
-      input.pickupDate ??
-      new Date()
-        .toISOString()
-        .slice(0, 10);
+      const pickupDate =
+        input.pickupDate ??
+        new Date()
+          .toISOString()
+          .slice(0, 10);
 
-    return {
-      success: true,
+      return {
+        success: true,
 
-      pickupScheduled:
-        true,
+        pickupScheduled:
+          true,
 
-      pickupDate,
+        pickupDate,
 
-      rawResponse:
-        response,
-    };
+        rawResponse:
+          response,
+      };
+    } catch (error) {
+      if (
+        error instanceof ShiprocketApiError &&
+        this.isAlreadyInPickupQueueError(error)
+      ) {
+        const pickupDate =
+          input.pickupDate ??
+          new Date()
+            .toISOString()
+            .slice(0, 10);
+
+        return {
+          success: true,
+
+          pickupScheduled:
+            true,
+
+          pickupDate,
+
+          rawResponse:
+            error.responseBody,
+        };
+      }
+
+      throw error;
+    }
+  }
+
+  private isAlreadyInPickupQueueError(error: ShiprocketApiError): boolean {
+    if (error.statusCode !== 400) {
+      return false;
+    }
+
+    const message = (error.message ?? "").toLowerCase();
+    if (
+      message.includes("already in pickup queue") ||
+      message.includes("already in queue")
+    ) {
+      return true;
+    }
+
+    const responseBodyStr =
+      typeof error.responseBody === "string"
+        ? error.responseBody.toLowerCase()
+        : JSON.stringify(error.responseBody ?? "").toLowerCase();
+
+    return (
+      responseBodyStr.includes("already in pickup queue") ||
+      responseBodyStr.includes("already in queue")
+    );
   }
 
   // ========================================

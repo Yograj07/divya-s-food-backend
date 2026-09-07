@@ -75,6 +75,18 @@ export const getAdminDashboard = async () => {
             quantity: true,
           },
         },
+
+        shipments: {
+          select: {
+            id: true,
+            provider: true,
+            status: true,
+            awbNumber: true,
+          },
+          orderBy: {
+            createdAt: "desc",
+          },
+        },
       },
     }),
   ]);
@@ -88,9 +100,16 @@ export const getAdminDashboard = async () => {
       totalRevenue: Number(revenueResult._sum.grandTotal ?? 0),
     },
 
-    recentOrders: recentOrders.map((order) => ({
-      ...order,
-      grandTotal: Number(order.grandTotal),
-    })),
+    recentOrders: recentOrders.map((order) => {
+      const shipment = order.shipments.find(
+        (item) => item.status !== "CANCELLED",
+      ) ?? order.shipments[0] ?? null;
+
+      return {
+        ...order,
+        shipment,
+        grandTotal: Number(order.grandTotal),
+      };
+    }),
   };
 };

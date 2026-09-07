@@ -8,7 +8,22 @@ import { shipmentWebhookLimiter } from "../middleware/rateLimit.js";
 const router = Router();
 
 // ==========================================
-// SHIPROCKET WEBHOOK
+// SHIPROCKET WEBHOOK (PUBLIC ALIAS)
+// ==========================================
+//
+// POST
+// /api/webhooks/tracking
+//
+// ==========================================
+
+router.post(
+  "/tracking",
+  shipmentWebhookLimiter,
+  shiprocketWebhookController,
+);
+
+// ==========================================
+// SHIPROCKET WEBHOOK (LEGACY ROUTE)
 // ==========================================
 //
 // POST

@@ -97,13 +97,17 @@ export const findAdminOrders = async ({
         // SHIPMENT
         // ======================================
 
-        shipment: {
+        shipments: {
           include: {
             statusHistory: {
               orderBy: {
                 createdAt: "desc",
               },
             },
+          },
+
+          orderBy: {
+            createdAt: "desc",
           },
         },
 
@@ -144,7 +148,16 @@ export const findAdminOrders = async ({
   // ==========================================
 
   return {
-    orders,
+    orders: orders.map((order) => {
+      const shipment = order.shipments.find(
+        (item) => item.status !== "CANCELLED",
+      ) ?? order.shipments[0] ?? null;
+
+      return {
+        ...order,
+        shipment,
+      };
+    }),
     total,
     page,
     limit,
@@ -159,7 +172,7 @@ export const findAdminOrders = async ({
 export const findAdminOrderById = async (
   orderId: string,
 ) => {
-  return prisma.order.findUnique({
+  const order = await prisma.order.findUnique({
     where: {
       id: orderId,
     },
@@ -191,13 +204,17 @@ export const findAdminOrderById = async (
       // SHIPMENT
       // ======================================
 
-      shipment: {
+      shipments: {
         include: {
           statusHistory: {
             orderBy: {
               createdAt: "desc",
             },
           },
+        },
+
+        orderBy: {
+          createdAt: "desc",
         },
       },
 
@@ -222,4 +239,17 @@ export const findAdminOrderById = async (
       },
     },
   });
+
+  if (!order) {
+    return null;
+  }
+
+  const shipment = order.shipments.find(
+    (item) => item.status !== "CANCELLED",
+  ) ?? order.shipments[0] ?? null;
+
+  return {
+    ...order,
+    shipment,
+  };
 };

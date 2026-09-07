@@ -11,6 +11,10 @@ import {
 import {
   shiprocketProductionProvider,
 } from "./shiprocket/shiprocketProductionProvider.js";
+import {
+  shadowfaxProductionProvider,
+  shadowfaxTestProvider,
+} from "./shadowfax/shadowfaxProvider.js";
 
 // ==========================================
 // LOGISTICS PROVIDER FACTORY
@@ -53,6 +57,16 @@ export const getLogisticsProvider = (
 
     if (environment === "PRODUCTION") {
       return shiprocketProductionProvider;
+    }
+  }
+
+  if (provider === "SHADOWFAX") {
+    if (environment === "TEST") {
+      return shadowfaxTestProvider;
+    }
+
+    if (environment === "PRODUCTION") {
+      return shadowfaxProductionProvider;
     }
   }
 

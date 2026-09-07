@@ -161,7 +161,7 @@ model Order {
 
   inventoryReservations InventoryReservation[]
 
-  shipment Shipment?
+  shipments Shipment[]
 
   @@index([orderNumber])
   @@index([trackingId])
@@ -310,7 +310,7 @@ model Refund {
 model Shipment {
   id String @id @default(uuid())
 
-  orderId String @unique
+  orderId String
 
   provider    LogisticsProvider
   environment LogisticsEnvironment @default(TEST)
@@ -439,6 +439,7 @@ enum OrderStatus {
 
 enum LogisticsProvider {
   SHIPROCKET
+  SHADOWFAX
 }
 
 enum LogisticsEnvironment {

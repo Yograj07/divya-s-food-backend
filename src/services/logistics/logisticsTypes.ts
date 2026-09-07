@@ -17,7 +17,8 @@
 // ==========================================
 
 export type LogisticsProviderName =
-  | "SHIPROCKET";
+  | "SHIPROCKET"
+  | "SHADOWFAX";
 
 export type LogisticsEnvironment =
   | "TEST"
@@ -32,6 +33,8 @@ export interface LogisticsAddress {
 
   address: string;
 
+  addressLine2?: string;
+
   city: string;
 
   state: string;
@@ -43,6 +46,12 @@ export interface LogisticsAddress {
   mobile: string;
 
   email?: string;
+
+  latitude?: string;
+
+  longitude?: string;
+
+  uniqueCode?: string;
 }
 
 export interface LogisticsParcel {
@@ -113,6 +122,10 @@ export interface LogisticsOrderResult {
   providerOrderId: string;
 
   providerShipmentId?: string;
+
+  awbNumber?: string;
+
+  trackingUrl?: string;
 
   rawResponse?: unknown;
 }

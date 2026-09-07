@@ -1,5 +1,5 @@
-import app from "./app.js";
-import { prisma } from "./config/database.js";
+import app from "../src/app.js";
+import { prisma } from "../src/config/database.js";
 import http from "http";
 
 async function main() {

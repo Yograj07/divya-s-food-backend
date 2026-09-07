@@ -46,18 +46,30 @@ app.use(
   }) as unknown as express.RequestHandler,
 );
 
-// ==========================================
-// CORS
-// ==========================================
-
 app.use(
   cors({
-    origin: env.frontendUrl,
+    origin: (requestOrigin, callback) => {
+      // Allow requests with no origin (e.g. mobile apps, server-to-server, curl)
+      if (!requestOrigin) {
+        return callback(null, true);
+      }
+
+      const normalized = requestOrigin.replace(/\/+$/, "");
+      if (env.allowedOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+
+      // Reject unallowed origins without sending Access-Control-Allow-Origin
+      return callback(null, false);
+    },
     credentials: true,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
+    optionsSuccessStatus: 204,
   }),
 );
+
+
 
 // ==========================================
 // RAZORPAY WEBHOOK

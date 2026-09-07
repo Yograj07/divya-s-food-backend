@@ -19,7 +19,6 @@ import {
 
 import { calculateOrderTotals } from "../utils/orderPricing.js";
 import { AppError } from "../utils/AppError.js";
-import { createShipmentForOrder } from "./shipmentService.js";
 import { getLiveShipmentTrackingForCustomer } from "./shipmentService.js";
 
 // ==========================================
@@ -27,8 +26,14 @@ import { getLiveShipmentTrackingForCustomer } from "./shipmentService.js";
 // ==========================================
 
 const generateOrderNumber = (): string => {
-  return `DF-${Date.now()}`;
+  const randomSuffix = randomUUID()
+    .replace(/-/g, "")
+    .slice(0, 11)
+    .toUpperCase();
+  return `DF-${randomSuffix}`;
 };
+
+
 
 // ==========================================
 // TRACKING ID
@@ -370,7 +375,6 @@ export const createNewOrder = async (
 
         unitPrice,
 
-
         codCharge:
           Number(pack.product.codCharge),
         subtotal:
@@ -432,19 +436,6 @@ export const createNewOrder = async (
       orderItems,
   });
 
-  if (input.paymentMethod === "COD") {
-    try {
-      await createShipmentForOrder(order.id);
-    } catch (error) {
-      console.error(
-        "Automatic COD shipment creation failed; shipment failure was recorded for retry:",
-        error instanceof Error
-          ? error.message
-          : "Unknown logistics error",
-      );
-    }
-  }
-
   return {
     ...order,
     paymentMethod: input.paymentMethod,
@@ -458,6 +449,13 @@ export const createNewOrder = async (
 export const getOrderConfirmation = async (
   orderId: string,
 ) => {
+  if (!orderId || !orderId.trim()) {
+    throw new AppError(
+      "Order not found.",
+      404,
+    );
+  }
+
   const order =
     await findOrderConfirmationById(
       orderId,
@@ -620,6 +618,28 @@ export const getOrderConfirmation = async (
 };
 
 // ==========================================
+// PII MASKING HELPERS FOR PUBLIC TRACKING
+// ==========================================
+
+const maskCustomerName = (name: string): string => {
+  const trimmed = name.trim();
+  if (!trimmed) return "";
+  const parts = trimmed.split(/\s+/);
+  return parts
+    .map((part) => {
+      if (part.length <= 2) return part[0] + "*";
+      return part[0] + "*".repeat(part.length - 2) + part[part.length - 1];
+    })
+    .join(" ");
+};
+
+const maskPinCode = (pinCode: string): string => {
+  const trimmed = pinCode.trim();
+  if (trimmed.length <= 2) return "**";
+  return "*".repeat(trimmed.length - 2) + trimmed.slice(-2);
+};
+
+// ==========================================
 // TRACK ORDER
 // ==========================================
 
@@ -673,6 +693,20 @@ export const trackOrder = async (
         status:
           order.status,
 
+        paymentStatus:
+          order.paymentStatus,
+
+        paymentMethod:
+          order.payment?.method ?? (order.paymentStatus === "PAID" ? "ONLINE" : "COD"),
+
+        payment: order.payment
+          ? {
+              method: order.payment.method,
+              status: order.payment.status,
+              paidAt: order.payment.paidAt,
+            }
+          : null,
+
         createdAt:
           order.createdAt,
 
@@ -693,13 +727,13 @@ export const trackOrder = async (
 
         address: {
           fullName:
-            order.address.fullName,
+            maskCustomerName(order.address.fullName),
 
           addressLine1:
-            order.address.addressLine1,
+            "*** masked ***",
 
           addressLine2:
-            order.address.addressLine2,
+            order.address.addressLine2 ? "*** masked ***" : null,
 
           city:
             order.address.city,
@@ -708,11 +742,12 @@ export const trackOrder = async (
             order.address.state,
 
           pinCode:
-            order.address.pinCode,
+            maskPinCode(order.address.pinCode),
 
           landmark:
-            order.address.landmark,
+            order.address.landmark ? "*** masked ***" : null,
         },
+
 
         items:
           order.items.map(
@@ -792,7 +827,10 @@ export const trackOrder = async (
                 shipment.awbNumber,
 
               trackingUrl:
-                shipment.trackingUrl,
+                shipment.trackingUrl ??
+                (shipment.provider === "SHADOWFAX" && shipment.awbNumber
+                  ? `https://tracker.shadowfax.in/#/track?awb=${encodeURIComponent(shipment.awbNumber)}`
+                  : null),
 
               labelUrl:
                 shipment.labelUrl,

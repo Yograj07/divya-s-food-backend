@@ -24,9 +24,9 @@ import { AppError } from "../utils/AppError.js";
 //
 // Shiprocket
 //     ↓
-// POST /api/webhooks/shiprocket
+// POST /api/webhooks/tracking (or /api/webhooks/shiprocket)
 //     ↓
-// Validate webhook secret
+// Validate webhook secret (x-api-key or x-shiprocket-webhook-secret)
 //     ↓
 // Validate payload
 //     ↓
@@ -60,9 +60,8 @@ const validateWebhookSecret = (
   }
 
   const providedSecretHeader =
-    req.headers[
-      "x-shiprocket-webhook-secret"
-    ];
+    req.headers["x-api-key"] ??
+    req.headers["x-shiprocket-webhook-secret"];
 
   const providedSecret =
     Array.isArray(

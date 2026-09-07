@@ -10,6 +10,9 @@ export const getProductsController = async (
   try {
     const products = await getProducts();
 
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
     res.status(200).json({
       success: true,
       data: products,
@@ -31,6 +34,9 @@ export const getProductBySlugController = async (
 
     const product = await getProductBySlug(slug);
 
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
     res.status(200).json({
       success: true,
       data: product,
@@ -39,3 +45,5 @@ export const getProductBySlugController = async (
     next(error);
   }
 };
+
+
